@@ -53,6 +53,12 @@ class MenuSnapshotFlowTests(unittest.TestCase):
         self.assertIn("stdinEnabled: true", body)
         self.assertIn("JSON.stringify(root.settingsWriteText)", body)
         self.assertIn("root.settingsReadPending = true", body)
+        self.assertIn("root.mergeSettings(values, root.settingsPendingChanges)", panel)
+        self.assertIn("root.acknowledgeSettingsWrite()", body)
+        self.assertIn("JSON.stringify(pending[key]) === JSON.stringify(written[key])",
+                      panel)
+        self.assertIn("root.saveSettings({ altTabScope: root.altTabScope })", panel)
+        self.assertIn("root.saveSettings({ workspaceIds: created })", panel)
 
         read_match = re.search(
             r"Process\s*\{\s*id: settingsReadProcess(?P<body>.*?)\n  \}",

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ SAFE_CONFIG_HELPER = PLUGIN_DIR / "bin/safe-config-file.py"
 HYPR_BINDINGS_FILE = Path.home() / ".config/hypr/bindings.lua"
 MENU_FILE = Path.home() / ".config/omarchy/extensions/omarchy-menu.jsonc"
 INSTALLED_WRAPPER = Path.home() / ".local/bin/omarchy"
+CLEANUP_HELPER = INSTALLED_WRAPPER.with_name(".workspace-navigator-cleanup.py")
 MAX_MENU_SIZE = 1024 * 1024
 MAX_BINDINGS_SIZE = 65536
 
@@ -214,18 +216,80 @@ def run_plugin_enable_disable(action, argv):
     return result.returncode if reload_hyprland() else 1
 
 
+def validate_wrapper_directory():
+    info = os.stat(INSTALLED_WRAPPER.parent, follow_symlinks=False)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) & 0o022):
+        raise OSError("Omarchy wrapper directory is not privately owned")
+
+
 def stage_config_helper():
-    if not SAFE_CONFIG_HELPER.is_file():
-        raise OSError("Workspace Navigator safe config helper is missing")
-    directory = tempfile.TemporaryDirectory(prefix="workspace-navigator-remove-")
-    staged = Path(directory.name) / "safe-config-file.py"
+    validate_wrapper_directory()
     try:
-        shutil.copyfile(SAFE_CONFIG_HELPER, staged)
-        os.chmod(staged, 0o600)
+        source_fd = os.open(
+            SAFE_CONFIG_HELPER,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        )
+    except FileNotFoundError as error:
+        raise OSError("Workspace Navigator safe config helper is missing") from error
+
+    source_info = os.fstat(source_fd)
+    if not stat.S_ISREG(source_info.st_mode) or source_info.st_size > 1024 * 1024:
+        os.close(source_fd)
+        raise OSError("Workspace Navigator safe config helper is not a small regular file")
+
+    try:
+        directory_fd = os.open(
+            INSTALLED_WRAPPER.parent,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        )
     except BaseException:
-        directory.cleanup()
+        os.close(source_fd)
         raise
-    return directory, staged
+    temporary_fd = None
+    temporary_path = None
+    try:
+        temporary_fd, temporary_path = tempfile.mkstemp(
+            prefix=".workspace-navigator-cleanup-",
+            dir=INSTALLED_WRAPPER.parent,
+        )
+        with os.fdopen(source_fd, "rb") as source:
+            source_fd = None
+            with os.fdopen(temporary_fd, "wb") as staged:
+                temporary_fd = None
+                shutil.copyfileobj(source, staged)
+                staged.flush()
+                os.fsync(staged.fileno())
+        os.replace(Path(temporary_path).name, CLEANUP_HELPER.name,
+                   src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        temporary_path = None
+        os.fsync(directory_fd)
+    except BaseException:
+        if source_fd is not None:
+            os.close(source_fd)
+        if temporary_fd is not None:
+            os.close(temporary_fd)
+        if temporary_path is not None:
+            try:
+                os.unlink(temporary_path)
+            except FileNotFoundError:
+                pass
+        raise
+    finally:
+        os.close(directory_fd)
+    return CLEANUP_HELPER
+
+
+def find_cleanup_helper():
+    validate_wrapper_directory()
+    try:
+        info = os.stat(CLEANUP_HELPER, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600):
+        raise OSError("pending Workspace Navigator cleanup helper is not trusted")
+    return CLEANUP_HELPER
 
 
 def run_plugin_remove(argv):
@@ -233,47 +297,60 @@ def run_plugin_remove(argv):
         os.execv(OMARCHY, [str(OMARCHY), *argv])
 
     was_installed = os.path.lexists(PLUGIN_DIR)
-    staged_directory = None
     staged_helper = None
     if was_installed:
         try:
-            staged_directory, staged_helper = stage_config_helper()
+            staged_helper = stage_config_helper()
         except OSError as error:
             print(f"omarchy wrapper: cannot prepare safe keybinding cleanup: {error}",
                   file=sys.stderr)
             return 1
+    else:
+        try:
+            staged_helper = find_cleanup_helper()
+        except OSError as error:
+            print(f"omarchy wrapper: cannot resume Workspace Navigator cleanup: {error}",
+                  file=sys.stderr)
+            return 1
+        if staged_helper is None:
+            return subprocess.run([str(PLUGIN_REMOVE), *argv[2:]], check=False).returncode
 
-    try:
+    if was_installed:
         result = subprocess.run([str(PLUGIN_REMOVE), *argv[2:]], check=False)
         if result.returncode != 0:
             return result.returncode
-        if not was_installed or os.path.lexists(PLUGIN_DIR):
+        if os.path.lexists(PLUGIN_DIR):
             return result.returncode
 
-        cleanup_errors = []
-        loader_cleanup = run_loader_helper(staged_helper, "remove-loader")
-        if loader_cleanup.returncode != 0:
-            if loader_cleanup.stderr:
-                sys.stderr.write(loader_cleanup.stderr)
-            cleanup_errors.append("could not remove the managed Hyprland loader")
+    cleanup_errors = []
+    loader_cleanup = run_loader_helper(staged_helper, "remove-loader")
+    if loader_cleanup.returncode != 0:
+        if loader_cleanup.stderr:
+            sys.stderr.write(loader_cleanup.stderr)
+        cleanup_errors.append("could not remove the managed Hyprland loader")
 
-        try:
-            remove_setup_entry(staged_helper)
-        except (OSError, UnicodeError, ValueError) as error:
-            cleanup_errors.append(f"could not clean the Setup menu entry: {error}")
+    try:
+        remove_setup_entry(staged_helper)
+    except (OSError, UnicodeError, ValueError) as error:
+        cleanup_errors.append(f"could not clean the Setup menu entry: {error}")
 
-        if not reload_hyprland():
-            cleanup_errors.append("could not reload Hyprland after removal")
+    if not reload_hyprland():
+        cleanup_errors.append("could not reload Hyprland after removal")
 
-        remove_installed_wrapper()
-        if cleanup_errors:
-            print("omarchy wrapper: plugin was removed, but "
-                  + "; ".join(cleanup_errors), file=sys.stderr)
-            return 1
-        return result.returncode
-    finally:
-        if staged_directory is not None:
-            staged_directory.cleanup()
+    if cleanup_errors:
+        print("omarchy wrapper: plugin was removed, but "
+              + "; ".join(cleanup_errors), file=sys.stderr)
+        return 1
+    try:
+        CLEANUP_HELPER.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print("omarchy wrapper: plugin was removed, but could not remove "
+              + f"the cleanup recovery helper: {error}", file=sys.stderr)
+        return 1
+    remove_installed_wrapper()
+    return result.returncode if was_installed else 0
 
 
 def main(argv):
