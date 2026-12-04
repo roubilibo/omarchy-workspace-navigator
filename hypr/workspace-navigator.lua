@@ -55,14 +55,22 @@ hl.bind("ALT + SHIFT + TAB", function()
 end, { description = "Workspace Navigator: previous window" })
 
 hl.unbind("ALT")
-hl.bind("ALT + ALT_L", function()
-  if not _G.__workspace_navigator_alt_tab_pending then return end
+-- XKB keycodes for Alt_L and Alt_R. Raw key events avoid Hyprland 0.57.2's
+-- missed modifier-only release when Tab is still held.
+local altKeysDown = {}
+hl.on("input.keyboard.key", function(keycode, _, state)
+  if keycode ~= 64 and keycode ~= 108 then return end
+  altKeysDown[keycode] = state ~= 0
+
+  if state ~= 0
+    or altKeysDown[64]
+    or altKeysDown[108]
+    or not _G.__workspace_navigator_alt_tab_pending then
+    return
+  end
+
   _G.__workspace_navigator_alt_tab_pending = false
   hl.exec_cmd("omarchy-shell roubilibo.workspace-navigator altTabCommit")
-end, {
-  description = "Workspace Navigator: focus selected window",
-  release = true,
-  submap_universal = true,
-})
+end)
 
 return true
