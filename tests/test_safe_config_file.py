@@ -251,7 +251,7 @@ class SafeConfigFileTests(unittest.TestCase):
     def read_menu_snapshot(self):
         result = subprocess.run(
             [sys.executable, str(HELPER_PATH), "read-snapshot",
-             str(self.bindings), "65536"],
+             str(self.bindings), "1048576"],
             capture_output=True,
             text=True,
             check=False,
@@ -261,7 +261,7 @@ class SafeConfigFileTests(unittest.TestCase):
 
     def write_menu_snapshot(self, revision, content):
         command = [sys.executable, str(HELPER_PATH), "write-snapshot",
-                   str(self.bindings), "65536", revision]
+                   str(self.bindings), "1048576", revision]
         self.assertNotIn(content, command)
         return subprocess.run(
             command,

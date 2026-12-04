@@ -1,6 +1,10 @@
+import errno
 import importlib.machinery
 import importlib.util
+import os
 import shutil
+import stat
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -127,6 +131,15 @@ class OmarchyWrapperTests(unittest.TestCase):
                 + "after\n"
             )
             bindings.write_text(original, encoding="utf-8")
+            menu = temporary_path / "omarchy-menu.jsonc"
+            menu.write_text(
+                "{\n"
+                '  "setup.workspace-navigator": '
+                '{"action":"omarchy-shell roubilibo.workspace-navigator settings"},\n'
+                '  "user.entry": true\n'
+                "}\n",
+                encoding="utf-8",
+            )
 
             real_run = subprocess.run
 
@@ -139,8 +152,8 @@ class OmarchyWrapperTests(unittest.TestCase):
             with patch.object(wrapper, "PLUGIN_DIR", plugin_directory), \
                     patch.object(wrapper, "SAFE_CONFIG_HELPER", helper_source), \
                     patch.object(wrapper, "HYPR_BINDINGS_FILE", bindings), \
+                    patch.object(wrapper, "MENU_FILE", menu), \
                     patch.object(wrapper, "PLUGIN_REMOVE", Path("/fake/omarchy-plugin-remove")), \
-                    patch.object(wrapper, "remove_setup_entry"), \
                     patch.object(wrapper, "remove_installed_wrapper"), \
                     patch.object(wrapper, "reload_hyprland", return_value=True), \
                     patch.object(wrapper.subprocess, "run", side_effect=remove_plugin):
@@ -151,6 +164,55 @@ class OmarchyWrapperTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertFalse(plugin_directory.exists())
             self.assertEqual(bindings.read_text(encoding="utf-8"), "before\nafter\n")
+            self.assertNotIn("setup.workspace-navigator",
+                             menu.read_text(encoding="utf-8"))
+
+    def test_remove_setup_entry_preserves_acl_for_large_shared_menu(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            menu_path = Path(temporary) / "omarchy-menu.jsonc"
+            padding = "x" * 70000
+            original = (
+                "{\n"
+                '  "setup.workspace-navigator": '
+                '{"action":"omarchy-shell roubilibo.workspace-navigator settings"},\n'
+                '  "user.entry": true,\n'
+                f'  "user.padding": "{padding}"\n'
+                "}\n"
+            )
+            menu_path.write_text(original, encoding="utf-8")
+            menu_path.chmod(0o640)
+            acl = struct.pack("<I", 2) + b"".join(
+                struct.pack("<HHI", *entry) for entry in [
+                    (0x01, 6, 0xFFFFFFFF),
+                    (0x02, 4, os.getuid() + 1000),
+                    (0x04, 4, 0xFFFFFFFF),
+                    (0x10, 4, 0xFFFFFFFF),
+                    (0x20, 4, 0xFFFFFFFF),
+                ]
+            )
+            try:
+                os.setxattr(menu_path, "system.posix_acl_access", acl)
+            except OSError as error:
+                if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                    self.skipTest("filesystem does not support POSIX ACL xattrs")
+                raise
+            menu_path.parent.chmod(0o755)
+            before = menu_path.stat()
+            before_acl = os.getxattr(menu_path, "system.posix_acl_access")
+
+            with patch.object(wrapper, "MENU_FILE", menu_path):
+                wrapper.remove_setup_entry(HELPER_PATH)
+
+            updated = menu_path.read_text(encoding="utf-8")
+            after = menu_path.stat()
+            self.assertNotIn("setup.workspace-navigator", updated)
+            self.assertIn('"user.entry": true', updated)
+            self.assertIn(padding, updated)
+            self.assertEqual((after.st_uid, after.st_gid, after.st_mode & 0o7777),
+                             (before.st_uid, before.st_gid, before.st_mode & 0o7777))
+            self.assertEqual(
+                os.getxattr(menu_path, "system.posix_acl_access"), before_acl
+            )
 
 
 if __name__ == "__main__":

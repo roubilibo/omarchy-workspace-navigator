@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely read or atomically replace a small per-user config file."""
+"""Safely read or atomically replace a per-user config file."""
 
 import errno
 import hashlib
@@ -13,6 +13,7 @@ import time
 
 
 PLUGIN_ID = "roubilibo.workspace-navigator"
+MAX_CONFIG_SIZE = 1024 * 1024
 NO_EXPECTED_SNAPSHOT = object()
 LOADER_BEGIN = "-- BEGIN " + PLUGIN_ID + " managed keybindings"
 LOADER_END = "-- END " + PLUGIN_ID + " managed keybindings"
@@ -497,7 +498,7 @@ def main():
         limit = int(limit_text)
     except ValueError:
         fail("invalid size limit")
-    if limit <= 0 or limit > 65536:
+    if limit <= 0 or limit > MAX_CONFIG_SIZE:
         fail("size limit is out of range")
     if operation == "read" and len(sys.argv) == 4:
         read_file(path, limit)

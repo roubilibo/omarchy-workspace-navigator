@@ -167,7 +167,9 @@ Item {
   readonly property string hyprBindingsPath:
     Quickshell.env("HOME") + "/.config/hypr/bindings.lua"
   property string settingsWriteText: ""
+  property string settingsWriteRevision: "missing"
   property bool settingsWriteDirty: false
+  property bool settingsReadPending: false
   property string launcherMenuWriteText: ""
   property string launcherMenuWriteRevision: "missing"
   property bool launcherMenuWriteDirty: false
@@ -232,6 +234,7 @@ Item {
 
   function startSettingsWrite() {
     if (!root.settingsWriteDirty || settingsWriteProcess.running) return
+    if (root.settingsReadPending || settingsReadProcess.running) return
     root.settingsWriteDirty = false
     settingsWriteProcess.running = true
   }
@@ -2476,22 +2479,55 @@ Item {
 
   Process {
     id: settingsReadProcess
-    command: ["python3", root.safeConfigFileHelper, "read",
+    command: ["python3", root.safeConfigFileHelper, "read-snapshot",
       root.settingsPath, "16384"]
     stdout: StdioCollector { id: settingsReadOutput; waitForEnd: true }
     onExited: function(exitCode) {
-      if (exitCode === 0) root.loadSettings(settingsReadOutput.text)
-      else if (exitCode !== 3)
+      if (root.settingsReadPending) {
+        root.settingsReadPending = false
+        settingsReadProcess.running = true
+        return
+      }
+      var revisionReady = false
+      if (exitCode === 0) {
+        var snapshot = null
+        try { snapshot = JSON.parse(settingsReadOutput.text) } catch (e) {
+          console.warn("workspace overview: could not parse settings snapshot", e)
+        }
+        if (snapshot && typeof snapshot.content === "string"
+            && typeof snapshot.revision === "string") {
+          root.settingsWriteRevision = snapshot.revision
+          revisionReady = true
+          if (!root.settingsWriteDirty) root.loadSettings(snapshot.content)
+        } else if (snapshot !== null)
+          console.warn("workspace overview: invalid settings snapshot")
+      } else if (exitCode === 3) {
+        root.settingsWriteRevision = "missing"
+        revisionReady = true
+      } else
         console.warn("workspace overview: could not read settings safely", exitCode)
+      if (revisionReady && root.settingsWriteDirty) root.startSettingsWrite()
     }
   }
 
   Process {
     id: settingsWriteProcess
-    command: ["python3", root.safeConfigFileHelper, "write",
-      root.settingsPath, "16384", root.settingsWriteText]
+    command: ["python3", root.safeConfigFileHelper, "write-snapshot",
+      root.settingsPath, "16384", root.settingsWriteRevision]
+    stdinEnabled: true
+    onStarted: {
+      write(JSON.stringify(root.settingsWriteText) + "\n")
+    }
     onExited: function(exitCode) {
-      if (exitCode !== 0)
+      if (exitCode === 4 || exitCode === 0) {
+        // Refresh the revision after success, or reload the user's latest
+        // settings after a conflict before another write is considered.
+        root.settingsReadPending = true
+        if (!settingsReadProcess.running) {
+          root.settingsReadPending = false
+          settingsReadProcess.running = true
+        }
+      } else
         console.warn("workspace overview: could not save settings safely", exitCode)
       if (root.settingsWriteDirty) root.startSettingsWrite()
     }
@@ -2500,7 +2536,7 @@ Item {
   Process {
     id: launcherMenuReadProcess
     command: ["python3", root.safeConfigFileHelper, "read-snapshot",
-      root.launcherMenuPath, "65536"]
+      root.launcherMenuPath, "1048576"]
     stdout: StdioCollector { id: launcherMenuReadOutput; waitForEnd: true }
     onExited: function(exitCode) {
       if (root.launcherMenuReadPending) {
@@ -2529,7 +2565,7 @@ Item {
   Process {
     id: launcherMenuWriteProcess
     command: ["python3", root.safeConfigFileHelper, "write-snapshot",
-      root.launcherMenuPath, "65536", root.launcherMenuWriteRevision]
+      root.launcherMenuPath, "1048576", root.launcherMenuWriteRevision]
     stdinEnabled: true
     onStarted: {
       write(JSON.stringify(root.launcherMenuWriteText) + "\n")
