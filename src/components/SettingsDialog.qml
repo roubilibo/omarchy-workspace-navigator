@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Rectangle {
@@ -24,9 +25,9 @@ Rectangle {
   width: Math.min(parent.width - Style.space(48), Style.space(560))
   height: settingsColumn.implicitHeight + Style.space(48)
   radius: Style.cornerRadius
-  color: Color.menu.background
+  color: Commons.Color.menu.background
   border.width: 1
-  border.color: Util.alpha(Color.menu.border, 0.52)
+  border.color: Util.alpha(Commons.Color.menu.border, 0.52)
 
   ColumnLayout {
     id: settingsColumn
@@ -37,7 +38,7 @@ Rectangle {
     Text {
       Layout.fillWidth: true
       text: root.translated("settings.title", "Workspace Navigator Settings")
-      color: Color.menu.text
+      color: Commons.Color.menu.text
       font.family: Style.font.family
       font.pixelSize: Style.font.title
       font.bold: true
@@ -47,7 +48,7 @@ Rectangle {
     Text {
       Layout.fillWidth: true
       text: root.translated("settings.intro", "Enable optional workspace navigation behaviors.")
-      color: Util.alpha(Color.menu.text, 0.70)
+      color: Util.alpha(Commons.Color.menu.text, 0.70)
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
       horizontalAlignment: Text.AlignHCenter
@@ -73,7 +74,7 @@ Rectangle {
       Layout.fillWidth: true
       text: root.translated("settings.autosave",
         "Changes are saved automatically. Press Esc to close.")
-      color: Util.alpha(Color.menu.text, 0.52)
+      color: Util.alpha(Commons.Color.menu.text, 0.52)
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
       horizontalAlignment: Text.AlignHCenter
@@ -84,14 +85,14 @@ Rectangle {
       implicitWidth: Style.space(110)
       implicitHeight: Style.space(36)
       radius: height / 2
-      color: Util.alpha(Color.accent, 0.22)
+      color: Util.alpha(Commons.Color.accent, 0.22)
       border.width: 1
-      border.color: Util.alpha(Color.accent, 0.70)
+      border.color: Util.alpha(Commons.Color.accent, 0.70)
 
       Text {
         anchors.fill: parent
         text: root.translated("settings.close", "Close")
-        color: Color.menu.text
+        color: Commons.Color.menu.text
         font.family: Style.font.family
         font.pixelSize: Style.font.bodySmall
         horizontalAlignment: Text.AlignHCenter

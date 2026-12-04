@@ -3,6 +3,7 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import "../lib/WindowModel.js" as WindowModel
 import "../lib/WindowGeometry.js" as WindowGeometry
 
@@ -141,7 +142,7 @@ Rectangle {
     titleMetrics.height + Style.space(8))
 
   radius: Style.cornerRadius
-  color: Util.alpha(Color.background, 0.58)
+  color: Util.alpha(Commons.Color.background, 0.58)
   clip: true
   // The source is hidden while dragging. Keep the live proxy fully opaque so
   // shrinking it does not wash out its corner mask and border.
@@ -196,7 +197,7 @@ Rectangle {
       width: parent.width - Style.space(16)
       text: root.title
       textFormat: Text.PlainText
-      color: Util.alpha(Color.menu.text, 0.78)
+      color: Util.alpha(Commons.Color.menu.text, 0.78)
       font.family: Style.font.menuFamily
       font.pixelSize: Style.font.bodySmall
       horizontalAlignment: Text.AlignHCenter
@@ -227,10 +228,10 @@ Rectangle {
       + (root.workspaceFocused ? Style.space(1) : 0)
     border.color: previewHover.hovered || root.dragging || root.selected
       || windowDropArea.containsDrag
-      ? Color.accent
-      : Util.alpha(Color.menu.text, 0.62)
+      ? Commons.Color.accent
+      : Util.alpha(Commons.Color.menu.text, 0.62)
     color: root.selected && !root.dragging && !windowDropArea.containsDrag
-      ? Util.alpha(Color.accent, 0.22) : "transparent"
+      ? Util.alpha(Commons.Color.accent, 0.22) : "transparent"
     radius: root.radius
   }
 
@@ -301,9 +302,9 @@ Rectangle {
     width: Math.min(parent.width - Style.space(6), tabRow.implicitWidth + Style.space(8))
     height: Math.max(Style.space(24), titleMetrics.height + Style.space(6))
     radius: height / 2
-    color: Util.alpha(Color.menu.background, 0.88)
+    color: Util.alpha(Commons.Color.menu.background, 0.88)
     border.width: 1
-    border.color: Util.alpha(Color.menu.border, 0.22)
+    border.color: Util.alpha(Commons.Color.menu.border, 0.22)
     clip: true
 
     Row {
@@ -323,7 +324,7 @@ Rectangle {
             / root.groupMembers.length)
           height: parent.height
           radius: Math.max(2, height / 2 - 1)
-          color: current ? Util.alpha(Color.accent, 0.34) : "transparent"
+          color: current ? Util.alpha(Commons.Color.accent, 0.34) : "transparent"
 
           Text {
             anchors.fill: parent
@@ -331,7 +332,7 @@ Rectangle {
             anchors.rightMargin: Style.space(5)
             text: tabTitle
             textFormat: Text.PlainText
-            color: Color.menu.text
+            color: Commons.Color.menu.text
             font.family: Style.font.menuFamily
             font.pixelSize: Style.font.bodySmall
             font.bold: current
@@ -355,7 +356,7 @@ Rectangle {
     width: Math.min(parent.width - Style.space(8), titleMetrics.width + Style.space(18))
     height: root.pillHeight
     radius: height / 2
-    color: Util.alpha(Color.menu.background, 0.86)
+    color: Util.alpha(Commons.Color.menu.background, 0.86)
 
     Text {
       anchors.fill: parent
@@ -363,7 +364,7 @@ Rectangle {
       anchors.rightMargin: Style.space(9)
       text: root.title
       textFormat: Text.PlainText
-      color: Color.menu.text
+      color: Commons.Color.menu.text
       font.family: Style.font.menuFamily
       font.pixelSize: Style.font.bodySmall
       elide: Text.ElideRight
@@ -545,7 +546,7 @@ Rectangle {
       Math.min(width, height) / 2)
     border.width: Math.max(1,
       (Style.normalBorderWidth + Style.space(1)) * renderedScale)
-    border.color: Color.accent
+    border.color: Commons.Color.accent
     antialiasing: true
   }
 

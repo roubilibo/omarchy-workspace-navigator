@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import "."
 
 Rectangle {
@@ -67,9 +68,9 @@ Rectangle {
     root.visibleGridHeight + Style.space(84))
   radius: Style.cornerRadius
   color: root.glassyMode
-    ? Util.alpha(Color.menu.background, 0.82) : Color.menu.background
+    ? Util.alpha(Commons.Color.menu.background, 0.82) : Commons.Color.menu.background
   border.width: 1
-  border.color: Util.alpha(Color.menu.border, 0.62)
+  border.color: Util.alpha(Commons.Color.menu.border, 0.62)
 
   function rowLength(row) {
     if (root.candidateCount <= 10) {
@@ -192,7 +193,7 @@ Rectangle {
       Text {
         Layout.fillWidth: true
         text: "Alt+Tab"
-        color: Color.menu.text
+        color: Commons.Color.menu.text
         font.family: Style.font.family
         font.pixelSize: Style.font.title
         font.bold: true
@@ -202,7 +203,7 @@ Rectangle {
         text: root.scope === "all"
           ? root.translated("altTab.allWorkspaces", "All workspaces")
           : root.translated("altTab.currentWorkspace", "Current workspace")
-        color: Util.alpha(Color.menu.text, 0.68)
+        color: Util.alpha(Commons.Color.menu.text, 0.68)
         font.family: Style.font.family
         font.pixelSize: Style.font.bodySmall
       }

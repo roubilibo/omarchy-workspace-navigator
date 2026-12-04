@@ -5,6 +5,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "components"
 import "lib/WindowModel.js" as WindowModel
@@ -2717,7 +2718,7 @@ Item {
             && selectedWorkspaceArea.showingDragPreview
           // Empty workspaces have no captured windows to cover the active
           // desktop, so use Omarchy's wallpaper as the drag-preview backdrop.
-          color: Color.menu.background
+          color: Commons.Color.menu.background
 
           Image {
             anchors.fill: parent
@@ -2739,7 +2740,7 @@ Item {
           // Use Omarchy's menu scrim so the overview follows the active theme
           // while the hovered destination preview supplies its own backdrop.
           color: selectedWorkspaceArea.showingDragPreview
-            ? "transparent" : Color.menu.scrim
+            ? "transparent" : Commons.Color.menu.scrim
 
           MouseArea {
             anchors.fill: parent
@@ -2870,7 +2871,7 @@ Item {
             Text {
               Layout.fillWidth: true
               text: pluginStrings.t("overview.title")
-              color: Color.menu.text
+              color: Commons.Color.menu.text
               font.family: Style.font.family
               font.pixelSize: Style.font.title
               font.bold: true
@@ -2880,7 +2881,7 @@ Item {
             Text {
               Layout.fillWidth: true
               text: pluginStrings.t("overview.subtitle")
-              color: Util.alpha(Color.menu.text, 0.65)
+              color: Util.alpha(Commons.Color.menu.text, 0.65)
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
               horizontalAlignment: Text.AlignHCenter
@@ -2893,16 +2894,16 @@ Item {
               Layout.preferredHeight: visible ? Style.space(82) : 0
               Layout.maximumHeight: visible ? Style.space(82) : 0
               radius: Style.cornerRadius
-              color: Util.alpha(Color.menu.background, 0.82)
+              color: Util.alpha(Commons.Color.menu.background, 0.82)
               border.width: 1
-              border.color: Util.alpha(Color.menu.border, 0.42)
+              border.color: Util.alpha(Commons.Color.menu.border, 0.42)
 
               Text {
                 anchors.fill: parent
                 anchors.leftMargin: Style.space(14)
                 anchors.rightMargin: Style.space(14)
                 text: pluginStrings.t("overview.navigationHints")
-                color: Util.alpha(Color.menu.text, 0.82)
+                color: Util.alpha(Commons.Color.menu.text, 0.82)
                 font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.WordWrap
@@ -3315,7 +3316,7 @@ Item {
             Text {
               Layout.fillWidth: true
               text: pluginStrings.t("overview.canvasHint")
-              color: Util.alpha(Color.menu.text, 0.58)
+              color: Util.alpha(Commons.Color.menu.text, 0.58)
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
               horizontalAlignment: Text.AlignHCenter

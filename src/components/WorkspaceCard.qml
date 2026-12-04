@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "../lib/WindowGeometry.js" as WindowGeometry
 import "../lib/WindowModel.js" as WindowModel
@@ -84,14 +85,14 @@ BorderSurface {
   readonly property int normalBorderWidth: Math.max(1, Style.normalBorderWidth)
   readonly property var cardBorderSpec: {
     if (root.dropHovered)
-      return Border.withWidth(Border.flat(Color.accent, root.activeBorderWidth), root.activeBorderWidth)
+      return Border.withWidth(Border.flat(Commons.Color.accent, root.activeBorderWidth), root.activeBorderWidth)
     if (root.validDropTarget)
-      return Border.withWidth(Border.flat(Util.alpha(Color.accent, 0.55), root.normalBorderWidth), root.normalBorderWidth)
+      return Border.withWidth(Border.flat(Util.alpha(Commons.Color.accent, 0.55), root.normalBorderWidth), root.normalBorderWidth)
     if (root.focused)
-      return Border.flat(Color.accent, root.activeBorderWidth)
+      return Border.flat(Commons.Color.accent, root.activeBorderWidth)
     if (root.keyboardSelected)
-      return Border.flat(Util.alpha(Color.accent, 0.45), root.normalBorderWidth)
-    return Border.flat(Util.alpha(Color.menu.border, 0.34), root.normalBorderWidth)
+      return Border.flat(Util.alpha(Commons.Color.accent, 0.45), root.normalBorderWidth)
+    return Border.flat(Util.alpha(Commons.Color.menu.border, 0.34), root.normalBorderWidth)
   }
 
   signal workspaceActivated()
@@ -145,9 +146,9 @@ BorderSurface {
   radius: Style.cornerRadius
   color: root.showBackground
     ? (root.occupied || root.focused
-      ? Color.menu.background : (root.addWorkspace
-        ? Util.alpha(Color.accent, root.addWorkspaceEnabled ? 0.10 : 0.04)
-        : Util.alpha(Color.menu.background, 0.90)))
+      ? Commons.Color.menu.background : (root.addWorkspace
+        ? Util.alpha(Commons.Color.accent, root.addWorkspaceEnabled ? 0.10 : 0.04)
+        : Util.alpha(Commons.Color.menu.background, 0.90)))
     : "transparent"
   borderSpec: root.showBorder ? root.cardBorderSpec : Border.none()
   clip: true
@@ -203,9 +204,9 @@ BorderSurface {
     anchors.fill: parent
     z: 2
     color: root.dropHovered
-      ? Style.selectedFillFor(Color.menu.text, Color.accent)
+      ? Style.selectedFillFor(Commons.Color.menu.text, Commons.Color.accent)
       : (root.validDropTarget || (root.showSelectionFill && root.keyboardSelected)
-        ? Style.hoverFillFor(Color.menu.text, Color.accent) : "transparent")
+        ? Style.hoverFillFor(Commons.Color.menu.text, Commons.Color.accent) : "transparent")
     Behavior on color { ColorAnimation { duration: Style.duration(80) } }
   }
 
@@ -219,7 +220,7 @@ BorderSurface {
     width: Math.max(1, root.width - badge.width - Style.space(46))
     text: root.workspaceName
     textFormat: Text.PlainText
-    color: root.focused ? Color.menu.text : Util.alpha(Color.menu.text, 0.82)
+    color: root.focused ? Commons.Color.menu.text : Util.alpha(Commons.Color.menu.text, 0.82)
     font.family: Style.font.menuFamily
     font.pixelSize: Style.font.bodySmall
     font.bold: root.focused
@@ -241,7 +242,7 @@ BorderSurface {
     visible: !root.occupied && !root.addWorkspace
       anchors.centerIn: parent
       text: "·"
-      color: Color.menu.text
+      color: Commons.Color.menu.text
       opacity: root.focused ? 0.50 : 0.22
       font.family: Style.font.menuFamily
       font.pixelSize: Style.font.displayLarge
@@ -366,16 +367,16 @@ BorderSurface {
     width: badgeLabel.implicitWidth + Style.space(16)
     height: badgeLabel.implicitHeight + Style.space(8)
     radius: height / 2
-    color: root.focused ? Color.accent
-      : (root.keyboardSelected ? Style.selectedFillFor(Color.menu.text, Color.accent)
-        : Util.alpha(Color.menu.background, 0.72))
+    color: root.focused ? Commons.Color.accent
+      : (root.keyboardSelected ? Style.selectedFillFor(Commons.Color.menu.text, Commons.Color.accent)
+        : Util.alpha(Commons.Color.menu.background, 0.72))
 
     Text {
       id: badgeLabel
       anchors.centerIn: parent
       text: root.workspaceLabel !== ""
         ? root.workspaceLabel : String(root.workspaceId)
-      color: root.focused ? Color.menu.scrim : Color.menu.text
+      color: root.focused ? Commons.Color.menu.scrim : Commons.Color.menu.text
       opacity: root.focused || root.occupied || root.keyboardSelected ? 0.92 : 0.58
       font.family: Style.font.menuFamily
       font.pixelSize: Style.font.body
@@ -398,14 +399,14 @@ BorderSurface {
     height: width
     radius: height / 2
     color: deleteMouse.containsMouse
-      ? Util.alpha(Color.urgent, 0.92)
-      : Util.alpha(Color.menu.background, enabled ? 0.78 : 0.42)
+      ? Util.alpha(Commons.Color.urgent, 0.92)
+      : Util.alpha(Commons.Color.menu.background, enabled ? 0.78 : 0.42)
     opacity: enabled ? 1 : 0.5
 
     Text {
       anchors.centerIn: parent
       text: "×"
-      color: enabled ? Color.menu.text : Util.alpha(Color.menu.text, 0.62)
+      color: enabled ? Commons.Color.menu.text : Util.alpha(Commons.Color.menu.text, 0.62)
       font.family: Style.font.menuFamily
       font.pixelSize: Style.font.body
       font.bold: true
@@ -427,8 +428,8 @@ BorderSurface {
     anchors.centerIn: parent
     z: 10
     text: "+"
-    color: root.addWorkspaceEnabled ? Color.accent
-      : Util.alpha(Color.accent, 0.45)
+    color: root.addWorkspaceEnabled ? Commons.Color.accent
+      : Util.alpha(Commons.Color.accent, 0.45)
     font.family: Style.font.menuFamily
     font.pixelSize: Style.font.displayLarge
     font.bold: true
@@ -441,7 +442,7 @@ BorderSurface {
     anchors.bottomMargin: Style.space(24)
     z: 10
     text: root.translated("workspace.add", "Add workspace")
-    color: Util.alpha(Color.menu.text, root.addWorkspaceEnabled ? 0.72 : 0.40)
+    color: Util.alpha(Commons.Color.menu.text, root.addWorkspaceEnabled ? 0.72 : 0.40)
     font.family: Style.font.menuFamily
     font.pixelSize: Style.font.bodySmall
   }
@@ -451,12 +452,12 @@ BorderSurface {
     anchors.centerIn: parent
     z: 31
     text: root.translated("workspace.dropHere", "Drop here")
-    color: Color.menu.text
+    color: Commons.Color.menu.text
     font.family: Style.font.menuFamily
     font.pixelSize: Style.font.body
     font.bold: true
     style: Text.Outline
-    styleColor: Util.alpha(Color.menu.background, 0.88)
+    styleColor: Util.alpha(Commons.Color.menu.background, 0.88)
   }
 
   DropArea {
@@ -540,7 +541,7 @@ BorderSurface {
     visible: root.showBorder && root.focused
     color: "transparent"
     radius: root.radius
-    border.color: Color.accent
+    border.color: Commons.Color.accent
     border.width: root.activeBorderWidth
     antialiasing: true
   }

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import "../lib/WindowModel.js" as WindowModel
 
 Rectangle {
@@ -77,9 +78,9 @@ Rectangle {
   }
 
   radius: Style.cornerRadius
-  color: Util.alpha(Color.menu.background, 0.82)
+  color: Util.alpha(Commons.Color.menu.background, 0.82)
   border.width: Style.normalBorderWidth
-  border.color: Util.alpha(Color.menu.border, 0.42)
+  border.color: Util.alpha(Commons.Color.menu.border, 0.42)
   clip: true
 
   Item {
@@ -120,7 +121,7 @@ Rectangle {
       anchors.right: parent.right
       anchors.bottom: parent.bottom
       height: root.metadataHeight
-      color: Util.alpha(Color.menu.background, 0.96)
+      color: Util.alpha(Commons.Color.menu.background, 0.96)
 
       Image {
         id: appIcon
@@ -150,7 +151,7 @@ Rectangle {
           width: metadataTextColumn.width
           text: root.title
           textFormat: Text.PlainText
-          color: Color.menu.text
+          color: Commons.Color.menu.text
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
           font.bold: true
@@ -162,7 +163,7 @@ Rectangle {
           width: metadataTextColumn.width
           text: root.workspaceLabel
           textFormat: Text.PlainText
-          color: Util.alpha(Color.menu.text, 0.62)
+          color: Util.alpha(Commons.Color.menu.text, 0.62)
           font.family: Style.font.family
           font.pixelSize: Math.max(Style.space(8),
             Style.font.caption - Style.space(1))
@@ -179,7 +180,7 @@ Rectangle {
     radius: root.radius
     color: "transparent"
     border.width: root.selected ? Math.max(2, Style.focusBorderWidth) : 0
-    border.color: Color.accent
+    border.color: Commons.Color.accent
   }
 
   TapHandler {
