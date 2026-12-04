@@ -38,6 +38,8 @@ Item {
   property var selectedToplevel: null
   property int contextWorkspaceId: -1
   property bool draggedFromWorkspaceCanvas: false
+  property bool dragAboveWorkspaceCanvas: false
+  property var overviewDragPoint: null
   property real dragShrinkProgress: 0
   property real contextMenuX: 0
   property real contextMenuY: 0
@@ -66,6 +68,9 @@ Item {
   property var dragStartState: null
   property var pendingFloatingDragMove: null
   property var pendingWindowDrop: null
+  readonly property var pendingWorkspaceTransfer: root.pendingWindowDrop
+    && root.pendingWindowDrop.workspaceId !== root.pendingWindowDrop.original.workspaceId
+    ? root.pendingWindowDrop : null
   property var pendingTiledSwap: null
   property int pendingWorkspaceCreateId: -1
   property string pendingWorkspaceCreateMonitorName: ""
@@ -1283,13 +1288,15 @@ Item {
     root.selectedToplevel = address !== "" ? toplevel : null
   }
 
-  function beginWindowDrag(toplevel, fromWorkspaceCanvas) {
+  function beginWindowDrag(toplevel, fromWorkspaceCanvas, stripPreviewSize) {
     root.refreshAfterDrag = false
     root.dragPreviewWorkspaceId = -1
     root.dragGeometryOverrides = ({})
     root.dragGeometryRevision += 1
     root.draggedFromWorkspaceCanvas = Boolean(fromWorkspaceCanvas)
-    root.dragShrinkProgress = fromWorkspaceCanvas ? 0.28 : 0
+    root.dragAboveWorkspaceCanvas = false
+    root.overviewDragPoint = null
+    root.dragShrinkProgress = 0
     root.dragPreviewFrozen = false
     root.draggedToplevel = toplevel
     root.snapshotWorkspacePreviews()
@@ -1306,7 +1313,8 @@ Item {
            x: x, y: y, hasPosition: isFinite(x) && isFinite(y),
            width: width, height: height,
            hasSize: isFinite(width) && isFinite(height),
-           workspaceId: workspaceId, temporarilyFloated: false }) : null
+           workspaceId: workspaceId, temporarilyFloated: false,
+           stripPreviewSize: stripPreviewSize || null }) : null
     root.dragProbeAddress = address
     root.dragProbeWorkspaceId = workspaceId
     root.lastDispatchedDragPosition = null
@@ -1411,8 +1419,24 @@ Item {
     console.log("[workspace-navigator][drag] " + JSON.stringify(entry))
   }
 
-  function updateDragShrinkProgress(pointerX, pointerY) {
-    if (!root.draggedFromWorkspaceCanvas || !root.workspaceScroller
+  function normalizedTransferPlacement(x, y, width, height, grabRatioX, grabRatioY) {
+    return { x: x / Math.max(1, width), y: y / Math.max(1, height),
+      grabRatioX: grabRatioX, grabRatioY: grabRatioY }
+  }
+
+  function transferPlacementAtPointer(area, overlay) {
+    var pointer = root.overviewDragPoint
+    if (!pointer) return null
+    var point = area.mapFromItem(overlay, pointer.x, pointer.y)
+    return root.normalizedTransferPlacement(point.x, point.y,
+      area.width, area.height, pointer.grabRatioX, pointer.grabRatioY)
+  }
+
+  function updateOverviewDrag(pointerX, pointerY, previewY, grabRatioX, grabRatioY) {
+    root.overviewDragPoint = { x: pointerX, y: pointerY,
+      grabRatioX: grabRatioX, grabRatioY: grabRatioY }
+    root.dragAboveWorkspaceCanvas = root.draggedFromWorkspaceCanvas && previewY < 0
+    if (!root.dragAboveWorkspaceCanvas || !root.workspaceScroller
         || !root.dragOverlayItem
         || !isFinite(Number(pointerX)) || !isFinite(Number(pointerY))) {
       root.dragShrinkProgress = 0
@@ -1432,17 +1456,19 @@ Item {
     var distance = Math.sqrt(dx * dx + dy * dy)
     var proximity = Math.max(1, Style.space(180))
     var approach = Math.max(0, Math.min(1, 1 - distance / proximity))
-    approach = approach * approach * (3 - 2 * approach)
-    root.dragShrinkProgress = 0.28 + 0.72 * approach
+    root.dragShrinkProgress = approach * approach * (3 - 2 * approach)
   }
 
   function endWindowDrag(toplevel) {
     dragDetachTimer.stop()
     floatingDragMoveTimer.stop()
     dragStateProbeTimer.stop()
+    root.dragProbeAddress = ""
     root.pendingFloatingDragMove = null
     root.dragShrinkProgress = 0
     root.draggedFromWorkspaceCanvas = false
+    root.dragAboveWorkspaceCanvas = false
+    root.overviewDragPoint = null
     root.dragPreviewFrozen = false
     var droppedWorkspaceId = root.pendingWindowDrop
       && root.pendingWindowDrop.address === root.normalizedAddress(toplevel)
@@ -2037,6 +2063,19 @@ Item {
     }
   }
 
+  function finishPendingWindowDrop(transaction) {
+    if (transaction.workspaceId !== transaction.original.workspaceId
+        && (!root.dragStartState || root.dragStartState.address !== transaction.address)
+        && root.dragGeometryOverrides[transaction.address]) {
+      var overrides = Object.assign({}, root.dragGeometryOverrides)
+      delete overrides[transaction.address]
+      root.dragGeometryOverrides = overrides
+      root.dragGeometryRevision += 1
+    }
+    root.pendingWindowDrop = null
+    root.workspaceRevision += 1
+  }
+
   function verifyPendingWindowDrop() {
     var transaction = root.pendingWindowDrop
     if (!transaction) return
@@ -2050,8 +2089,7 @@ Item {
       : transaction.position
     if (root.dragStateMatches(current, transaction.original,
         expectedWorkspaceId, expectedPosition)) {
-      root.pendingWindowDrop = null
-      root.workspaceRevision += 1
+      root.finishPendingWindowDrop(transaction)
       return
     }
 
@@ -2064,8 +2102,7 @@ Item {
       }
       console.warn("workspace overview: drop verification failed after rollback",
         transaction.address, expectedWorkspaceId)
-      root.pendingWindowDrop = null
-      root.workspaceRevision += 1
+      root.finishPendingWindowDrop(transaction)
       return
     }
     if (transaction.attempts < 3) {
@@ -2127,6 +2164,8 @@ Item {
     var transaction = {
       address: state.address, original: state,
       workspaceId: id, position: position,
+      previewPlacement: root.normalizedTransferPlacement(x, y,
+        areaWidth, areaHeight, grabRatioX, grabRatioY),
       attempts: 0, rollingBack: false
     }
     root.pendingWindowDrop = transaction
@@ -3117,6 +3156,7 @@ Item {
                 model: root.workspaceEntries(root.workspaceRevision)
 
                 delegate: WorkspaceCard {
+                  id: stripCard
                   required property var modelData
                   required property int index
                   strings: pluginStrings
@@ -3157,6 +3197,32 @@ Item {
                   selectedToplevel: root.selectedToplevel
                   dragOverlay: dragPreviewOverlay
                   draggedFromWorkspaceCanvas: root.draggedFromWorkspaceCanvas
+                  hideDraggedPreview: root.draggedFromWorkspaceCanvas
+                    && (root.dragAboveWorkspaceCanvas || selectedWorkspaceArea.showingDragPreview)
+                  pendingDropPreviewAddress: root.pendingWorkspaceTransfer
+                    ? root.pendingWorkspaceTransfer.address : ""
+                  transferPreviewToplevel: {
+                    if (addCard) return null
+                    var pending = root.pendingWorkspaceTransfer
+                    if (pending && pending.workspaceId === cardWorkspaceId)
+                      return root.findToplevelByAddress(pending.address)
+                    return root.draggedFromWorkspaceCanvas
+                      && selectedWorkspaceArea.showingDragPreview
+                      && selectedWorkspaceArea.previewWorkspaceId === cardWorkspaceId
+                      ? root.draggedToplevel : null
+                  }
+                  transferPreviewPlacement: {
+                    if (!stripCard.transferPreviewToplevel) return null
+                    var pending = root.pendingWorkspaceTransfer
+                    if (pending && pending.workspaceId === cardWorkspaceId)
+                      return pending.previewPlacement
+                    var area = stripCard.dropHovered ? stripCard : selectedWorkspaceArea
+                    return root.transferPlacementAtPointer(area, dragPreviewOverlay)
+                  }
+                  transferPreviewSize: root.pendingWorkspaceTransfer
+                    && root.pendingWorkspaceTransfer.workspaceId === cardWorkspaceId
+                    ? root.pendingWorkspaceTransfer.original.stripPreviewSize : null
+                  outlineCanvasDrop: true
                   dragShrinkProgress: root.dragShrinkProgress
                   dragTargetWidth: root.workspaceThumbnailWidth
                   dragTargetHeight: workspaceFlickable.thumbnailHeight
@@ -3178,17 +3244,24 @@ Item {
                   }
                   onAddWorkspaceRequested: root.addWorkspace()
                   onWorkspaceDeleteRequested: root.deleteWorkspace(cardWorkspaceId)
-                  onWindowDragStarted: function(toplevel) {
+                  onWindowDragStarted: function(toplevel, x, y, previewWidth, previewHeight) {
                     root.selectWindow(toplevel)
-                    root.beginWindowDrag(toplevel, false)
+                    root.beginWindowDrag(toplevel, false, Qt.size(previewWidth, previewHeight))
                   }
                   onWindowDragMoved: function(toplevel, x, y,
-                                              grabRatioX, grabRatioY) {
+                                              grabRatioX, grabRatioY, pointerX, pointerY) {
                     root.queueFloatingWindowDragMove(toplevel,
                       cardWorkspaceId, x, y, width, height,
                       grabRatioX, grabRatioY)
+                    root.updateOverviewDrag(pointerX, pointerY, y, grabRatioX, grabRatioY)
                   }
                   onWindowDragFinished: function(toplevel) { root.endWindowDrag(toplevel) }
+                  onDropHoveredChanged: {
+                    if (dropHovered)
+                      selectedWorkspaceArea.hoveredStripCard = stripCard
+                    else if (selectedWorkspaceArea.hoveredStripCard === stripCard)
+                      selectedWorkspaceArea.hoveredStripCard = null
+                  }
                   onDragDiagnostic: function(eventName, details) {
                     var motion = eventName.indexOf("position") >= 0
                       || eventName.indexOf("move") >= 0
@@ -3196,7 +3269,7 @@ Item {
                     root.logDrag(eventName, details, motion ? 100 : 0)
                   }
                   onWindowDragEnteredWorkspace: function(workspaceId) {
-                    if (root.draggedFromWorkspaceCanvas) {
+                    if (root.dragAboveWorkspaceCanvas) {
                       root.dragShrinkProgress = 1
                     }
                   }
@@ -3222,6 +3295,11 @@ Item {
               id: selectedWorkspaceArea
               Layout.fillWidth: true
               Layout.fillHeight: true
+              property Item hoveredStripCard: null
+              readonly property var pendingStripTransfer: root.pendingWorkspaceTransfer
+                && root.pendingWorkspaceTransfer.original.stripPreviewSize
+                && root.pendingWorkspaceTransfer.workspaceId === canvasWorkspaceId
+                ? root.pendingWorkspaceTransfer : null
               readonly property var entries: root.workspaceEntries(root.workspaceRevision)
               readonly property var selectedEntry: entries.length > 0
                 ? entries[Math.max(0, Math.min(root.selectedIndex, entries.length - 1))]
@@ -3247,6 +3325,13 @@ Item {
                 root.draggedToplevel !== null && previewWorkspaceId > 0
                   && previewWorkspaceId !== canvasWorkspaceId
 
+              function projectStripPreviewSize(size) {
+                if (!size) return null
+                var scale = Math.min(width / workspaceFlickable.thumbnailWidth,
+                  height / workspaceFlickable.thumbnailHeight)
+                return Qt.size(size.width * scale, size.height * scale)
+              }
+
               onShowingDragPreviewChanged: {
                 if (showingDragPreview)
                   root.refreshDestinationPreviewWallpaper()
@@ -3257,11 +3342,22 @@ Item {
               WorkspaceCard {
                 strings: pluginStrings
                 anchors.fill: parent
+                visible: root.draggedFromWorkspaceCanvas || !selectedWorkspaceArea.showingDragPreview
                 showBorder: false
                 showBackground: false
                 showSelectionFill: false
                 keepDraggedPreviewOnly: selectedWorkspaceArea.retainingDragSourceCanvas
                   || selectedWorkspaceArea.showingDragPreview
+                pendingDropPreviewAddress: selectedWorkspaceArea.pendingStripTransfer
+                  ? selectedWorkspaceArea.pendingStripTransfer.address : ""
+                transferPreviewToplevel: selectedWorkspaceArea.pendingStripTransfer
+                  ? root.findToplevelByAddress(selectedWorkspaceArea.pendingStripTransfer.address) : null
+                transferPreviewPlacement: selectedWorkspaceArea.pendingStripTransfer
+                  ? selectedWorkspaceArea.pendingStripTransfer.previewPlacement : null
+                transferPreviewSize: selectedWorkspaceArea.projectStripPreviewSize(
+                  selectedWorkspaceArea.pendingStripTransfer
+                    ? selectedWorkspaceArea.pendingStripTransfer.original.stripPreviewSize : null)
+                containTransferPreview: true
                 workspaceId: selectedWorkspaceArea.canvasAddCard ? 0
                   : selectedWorkspaceArea.canvasWorkspaceId
                 addWorkspace: selectedWorkspaceArea.canvasAddCard
@@ -3323,7 +3419,7 @@ Item {
                   root.queueFloatingWindowDragMove(toplevel,
                     selectedWorkspaceArea.canvasWorkspaceId, x, y,
                     width, height, grabRatioX, grabRatioY)
-                  root.updateDragShrinkProgress(pointerX, pointerY)
+                  root.updateOverviewDrag(pointerX, pointerY, y, grabRatioX, grabRatioY)
                 }
                 onWindowDragFinished: function(toplevel) { root.endWindowDrag(toplevel) }
                 onDragDiagnostic: function(eventName, details) {
@@ -3360,6 +3456,15 @@ Item {
                 showBorder: false
                 showBackground: false
                 showSelectionFill: false
+                transferPreviewToplevel: root.dragStartState && root.dragStartState.stripPreviewSize
+                  ? root.draggedToplevel : null
+                transferPreviewSize: selectedWorkspaceArea.projectStripPreviewSize(
+                  root.dragStartState ? root.dragStartState.stripPreviewSize : null)
+                transferPreviewPlacement: transferPreviewToplevel
+                  ? root.transferPlacementAtPointer(
+                    selectedWorkspaceArea.hoveredStripCard || selectedWorkspaceArea, dragPreviewOverlay)
+                  : null
+                containTransferPreview: true
                 workspaceId: selectedWorkspaceArea.previewWorkspaceId
                 addWorkspace: false
                 deletable: root.isWorkspaceDeletable(
@@ -3416,7 +3521,7 @@ Item {
                   root.queueFloatingWindowDragMove(toplevel,
                     selectedWorkspaceArea.previewWorkspaceId, x, y,
                     width, height, grabRatioX, grabRatioY)
-                  root.updateDragShrinkProgress(pointerX, pointerY)
+                  root.updateOverviewDrag(pointerX, pointerY, y, grabRatioX, grabRatioY)
                 }
                 onWindowDragFinished: function(toplevel) { root.endWindowDrag(toplevel) }
                 onWindowSelected: function(toplevel) { root.selectWindow(toplevel) }

@@ -34,6 +34,13 @@ BorderSurface {
   property Item dragOverlay: null
   property bool draggedFromWorkspaceCanvas: false
   property bool keepDraggedPreviewOnly: false
+  property bool hideDraggedPreview: false
+  property string pendingDropPreviewAddress: ""
+  property var transferPreviewToplevel: null
+  property var transferPreviewPlacement: null
+  property var transferPreviewSize: null
+  property bool containTransferPreview: false
+  property bool outlineCanvasDrop: false
   property real dragShrinkProgress: 0
   property real dragTargetWidth: 0
   property real dragTargetHeight: 0
@@ -77,6 +84,8 @@ BorderSurface {
     && root.workspaceId > 0
     && root.draggedSourceWorkspaceId !== root.workspaceId
   readonly property bool dropHovered: root.validDropTarget && dropArea.containsDrag
+  readonly property bool showDropOutlineOnly:
+    root.outlineCanvasDrop && root.draggedFromWorkspaceCanvas
   readonly property bool draggedFloating: root.draggedToplevel
     && root.draggedToplevel.lastIpcObject
     && root.draggedToplevel.lastIpcObject.floating === true
@@ -84,13 +93,13 @@ BorderSurface {
   readonly property int activeBorderWidth: Math.max(Style.space(2), Style.focusBorderWidth)
   readonly property int normalBorderWidth: Math.max(1, Style.normalBorderWidth)
   readonly property var cardBorderSpec: {
-    if (root.dropHovered)
+    if (root.dropHovered && !root.showDropOutlineOnly)
       return Border.withWidth(Border.flat(Commons.Color.accent, root.activeBorderWidth), root.activeBorderWidth)
-    if (root.validDropTarget)
+    if (root.validDropTarget && !root.showDropOutlineOnly)
       return Border.withWidth(Border.flat(Util.alpha(Commons.Color.accent, 0.55), root.normalBorderWidth), root.normalBorderWidth)
     if (root.focused)
       return Border.flat(Commons.Color.accent, root.activeBorderWidth)
-    if (root.keyboardSelected)
+    if (root.keyboardSelected && !root.showDropOutlineOnly)
       return Border.flat(Util.alpha(Commons.Color.accent, 0.45), root.normalBorderWidth)
     return Border.flat(Util.alpha(Commons.Color.menu.border, 0.34), root.normalBorderWidth)
   }
@@ -100,7 +109,7 @@ BorderSurface {
   signal workspaceHovered()
   signal addWorkspaceRequested()
   signal workspaceDeleteRequested()
-  signal windowDragStarted(var toplevel, real x, real y)
+  signal windowDragStarted(var toplevel, real x, real y, real previewWidth, real previewHeight)
   signal windowDragMoved(var toplevel, real x, real y,
     real grabRatioX, real grabRatioY, real pointerX, real pointerY)
   signal windowDragFinished(var toplevel)
@@ -203,8 +212,8 @@ BorderSurface {
   Rectangle {
     anchors.fill: parent
     z: 2
-    color: root.dropHovered
-      ? Style.selectedFillFor(Commons.Color.menu.text, Commons.Color.accent)
+    color: root.showDropOutlineOnly ? "transparent"
+      : root.dropHovered ? Style.selectedFillFor(Commons.Color.menu.text, Commons.Color.accent)
       : (root.validDropTarget || (root.showSelectionFill && root.keyboardSelected)
         ? Style.hoverFillFor(Commons.Color.menu.text, Commons.Color.accent) : "transparent")
     Behavior on color { ColorAnimation { duration: Style.duration(80) } }
@@ -239,7 +248,7 @@ BorderSurface {
     clip: true
 
     Text {
-    visible: !root.occupied && !root.addWorkspace
+      visible: !root.occupied && !root.addWorkspace && !transferPreview.active
       anchors.centerIn: parent
       text: "·"
       color: Commons.Color.menu.text
@@ -262,6 +271,11 @@ BorderSurface {
 
           readonly property var previewToplevel: modelData && modelData.toplevel
             ? modelData.toplevel : modelData
+          readonly property bool isDraggedPreview:
+            root.isSameToplevel(root.draggedToplevel, previewToplevel)
+          readonly property bool hidePreview: (root.hideDraggedPreview && isDraggedPreview)
+            || (root.pendingDropPreviewAddress !== ""
+              && root.pendingDropPreviewAddress === WindowModel.toplevelAddress(previewToplevel))
           readonly property var previewGeometryOverride: {
             var revision = root.geometryRevision
             var address = WindowModel.toplevelAddress(previewToplevel)
@@ -295,8 +309,12 @@ BorderSurface {
           y: displayGeometry.y
           width: Math.max(1, displayGeometry.width)
           height: Math.max(1, displayGeometry.height)
-          visible: !root.keepDraggedPreviewOnly
-            || root.isSameToplevel(root.draggedToplevel, previewToplevel)
+          visible: opacity > 0 && (!root.keepDraggedPreviewOnly || isDraggedPreview)
+          enabled: !hidePreview
+          opacity: hidePreview ? 0 : 1
+          Behavior on opacity {
+            NumberAnimation { duration: Style.duration(100); easing.type: Easing.OutCubic }
+          }
           // Hyprland paints floating clients above tiled clients. Keep the
           // navigator's stacking order consistent even when the IPC model
           // lists a floating client before a fullscreen-sized tiled client.
@@ -304,8 +322,7 @@ BorderSurface {
           toplevel: previewToplevel
           homeParent: spatialPreview
           dragOverlay: root.dragOverlay
-          dragShrinkProgress: root.draggedFromWorkspaceCanvas
-            && root.isSameToplevel(root.draggedToplevel, previewToplevel)
+          dragShrinkProgress: root.draggedFromWorkspaceCanvas && isDraggedPreview
             ? root.dragShrinkProgress : 0
           dragTargetWidth: root.dragTargetWidth
           dragTargetHeight: root.dragTargetHeight
@@ -314,17 +331,15 @@ BorderSurface {
           liveCaptureEnabled: root.livePreviews && root.visible
             && ((root.liveCaptureAll
                 || (root.liveCaptureHovered && root.hovered))
-              && (!root.isSameToplevel(root.draggedToplevel, previewToplevel)
-                || root.liveCaptureDragged)
-              || (root.liveCaptureDragged
-                && root.isSameToplevel(root.draggedToplevel, previewToplevel)))
+              && (!isDraggedPreview || root.liveCaptureDragged)
+              || (root.liveCaptureDragged && isDraggedPreview))
           workspaceFocused: root.focused
           draggedToplevel: root.draggedToplevel
           draggedSourceWorkspaceIdOverride: root.draggedSourceWorkspaceId
           freezeDraggedPreview: root.freezeDraggedPreview
           selectedToplevel: root.selectedToplevel
           onDragStarted: function(toplevel, x, y) {
-            root.windowDragStarted(previewToplevel, x, y)
+            root.windowDragStarted(previewToplevel, x, y, dragStartWidth, dragStartHeight)
           }
           onDragMoved: function(toplevel, x, y, grabRatioX, grabRatioY) {
             var point = root.dragOverlay
@@ -351,6 +366,40 @@ BorderSurface {
             root.windowDroppedOn(sourceToplevel, targetToplevel,
               x, y, grabRatioX, grabRatioY, targetRatioX, targetRatioY)
           }
+        }
+      }
+
+      Loader {
+        id: transferPreview
+        readonly property var windowSize: root.transferPreviewToplevel
+          && root.transferPreviewToplevel.lastIpcObject
+          ? root.transferPreviewToplevel.lastIpcObject.size : null
+        readonly property var previewSize: root.transferPreviewSize || WindowGeometry.dragPreviewGeometry(
+          windowSize ? windowSize[0] : spatialPreview.width,
+          windowSize ? windowSize[1] : spatialPreview.height,
+          spatialPreview.width * 0.66, spatialPreview.height * 0.66, 1)
+        readonly property var placement: root.transferPreviewPlacement
+        readonly property real horizontalOverflow: root.containTransferPreview ? 0 : width / 2
+        readonly property real verticalOverflow: root.containTransferPreview ? 0 : height / 2
+        x: placement ? WindowGeometry.clamp(
+          placement.x * spatialPreview.width - placement.grabRatioX * width,
+          -horizontalOverflow, spatialPreview.width - width + horizontalOverflow)
+          : (spatialPreview.width - width) / 2
+        y: placement ? WindowGeometry.clamp(
+          placement.y * spatialPreview.height - placement.grabRatioY * height,
+          -verticalOverflow, spatialPreview.height - height + verticalOverflow)
+          : (spatialPreview.height - height) / 2
+        width: previewSize.width
+        height: previewSize.height
+        z: 3000
+        active: Boolean(root.transferPreviewToplevel)
+        enabled: false
+        opacity: root.transferPreviewSize ? 1 : 0.76
+
+        sourceComponent: WindowPreview {
+          homeParent: transferPreview
+          strings: root.strings
+          toplevel: root.transferPreviewToplevel
         }
       }
     }
@@ -449,7 +498,7 @@ BorderSurface {
   }
 
   Text {
-    visible: root.validDropTarget && root.dropHovered
+    visible: root.dropHovered && !root.showDropOutlineOnly
     anchors.centerIn: parent
     z: 31
     text: root.translated("workspace.dropHere", "Drop here")
@@ -534,12 +583,13 @@ BorderSurface {
   }
 
   // Window previews can reach the card edges in a no-gaps workspace and are
-  // stacked above BorderSurface's native border. Redraw the focused outline
+  // stacked above BorderSurface's native border. Draw focus and drop outlines
   // last so thumbnails cannot cover its top (or other) edges.
   Rectangle {
     anchors.fill: parent
     z: 100000
-    visible: root.showBorder && root.focused
+    visible: root.showBorder && (root.focused
+      || (root.showDropOutlineOnly && root.dropHovered))
     color: "transparent"
     radius: root.radius
     border.color: Commons.Color.accent

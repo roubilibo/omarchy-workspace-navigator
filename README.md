@@ -21,7 +21,7 @@ https://github.com/user-attachments/assets/0df6a9ee-ff00-40c7-9eb1-ff119a4b6a82
 - Left-click a window thumbnail to focus it.
 - Right-click a workspace for rename, persistence, move, and delete actions.
 - Drag windows between workspaces while preserving their floating or tiled state. A tiled window becomes floating during the drag so the remaining tiles can reflow, then returns to tiling when released. Overview previews follow the reflow, and at least half of a dragged window stays visible near workspace edges.
-- Dragging a window from the large preview starts shrinking on pickup, continues as it approaches the strip, and fits the destination thumbnail on entry. Drags between strip thumbnails keep their size.
+- A dragged window keeps its size inside the large preview and shrinks after the pointer crosses the preview's top edge toward the strip. It returns to its original size when the pointer re-enters the preview. Drags between strip thumbnails keep their size.
 - Drop a tiled window on another tiled window in the same workspace to swap their layout positions.
 - Delete empty workspaces added beyond the first five.
 - Alt+Tab switcher with live window previews.

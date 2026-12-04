@@ -507,7 +507,8 @@ Rectangle {
     readonly property var dragGeometry: WindowGeometry.dragPreviewGeometry(
       root.dragStartWidth, root.dragStartHeight,
       root.dragTargetWidth, root.dragTargetHeight, root.dragShrinkProgress)
-    property real renderedScale: root.dragging ? dragGeometry.scale : 1
+    property real animatedScale: dragGeometry.scale
+    readonly property real renderedScale: root.dragShrinkProgress > 0 ? animatedScale : 1
     width: root.dragging ? root.dragStartWidth * renderedScale : root.width
     height: root.dragging ? root.dragStartHeight * renderedScale : root.height
     x: root.dragging
@@ -522,7 +523,8 @@ Rectangle {
     live: root.dragging && !root.freezeDraggedPreview && !root.dragSnapshotFrozen
     hideSource: root.dragging
 
-    Behavior on renderedScale {
+    Behavior on animatedScale {
+      enabled: root.dragging && root.dragShrinkProgress > 0
       NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
     }
   }
