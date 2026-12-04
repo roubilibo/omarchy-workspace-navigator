@@ -283,8 +283,9 @@ BorderSurface {
           readonly property var measuredGeometry: WindowGeometry.previewGeometry(
             previewIpc, targetMonitor, targetScreen,
             spatialPreview.width, spatialPreview.height,
-            Math.min(spatialPreview.width, Math.max(Style.space(50), spatialPreview.width * 0.13)),
-            Math.min(spatialPreview.height, Math.max(Style.space(34), spatialPreview.height * 0.18)))
+            // Preserve compositor geometry. Inflating small panes makes
+            // neighboring previews overlap, especially in the workspace strip.
+            1, 1)
           readonly property var displayGeometry: measuredGeometry.valid
             ? measuredGeometry
             : WindowGeometry.fallbackGeometry(index, root.windowCount,
