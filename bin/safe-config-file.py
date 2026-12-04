@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Safely read or atomically replace a small per-user config file."""
 
+import errno
+import hashlib
+import json
 import os
 import re
 import secrets
@@ -26,6 +29,7 @@ LOADER_BLOCK = "\n".join((
     "end",
     LOADER_END,
 ))
+ACCESS_ACL_XATTR = "system.posix_acl_access"
 
 
 def fail(message):
@@ -68,15 +72,102 @@ def split_target(path, create_parent=False):
     return open_directory(parent, create_parent), name
 
 
-def read_file(path, limit):
-    dir_fd, _name, data, _info = read_bytes(path, limit)
+def stat_snapshot(info):
+    # Creating the recoverable hard-link backup changes ctime and link count
+    # without changing the file being edited; compare its data and ACL below.
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_uid,
+        info.st_gid,
+        info.st_size,
+        info.st_mtime_ns,
+    )
+
+
+def read_access_acl(fd):
     try:
-        sys.stdout.buffer.write(data)
+        return os.getxattr(fd, ACCESS_ACL_XATTR)
+    except OSError as error:
+        unsupported = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
+        if error.errno in unsupported:
+            return None
+        raise
+
+
+def restore_access_acl(fd, access_acl):
+    try:
+        if access_acl is None:
+            os.removexattr(fd, ACCESS_ACL_XATTR)
+        else:
+            os.setxattr(fd, ACCESS_ACL_XATTR, access_acl)
+    except OSError as error:
+        unsupported = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
+        if error.errno not in unsupported or access_acl is not None:
+            raise
+
+
+def read_fd(fd, limit):
+    chunks = []
+    remaining = limit + 1
+    while remaining:
+        chunk = os.read(fd, min(remaining, 8192))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    data = b"".join(chunks)
+    if len(data) > limit:
+        fail("configuration file exceeds size limit")
+    return data
+
+
+def snapshots_match(left, right):
+    left_info, left_data, left_acl = left
+    right_info, right_data, right_acl = right
+    if left_info is None or right_info is None:
+        return left_info is None and right_info is None
+    return (stat_snapshot(left_info) == stat_snapshot(right_info)
+            and left_data == right_data and left_acl == right_acl)
+
+
+def read_snapshot_at(dir_fd, name, limit, missing_ok=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        if missing_ok:
+            return None, b"", None
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            fail("configuration path is not a regular file")
+        if info.st_size > limit:
+            fail("configuration file exceeds size limit")
+        data = read_fd(fd, limit)
+        access_acl = read_access_acl(fd)
+        latest = os.fstat(fd)
+        if stat_snapshot(latest) != stat_snapshot(info):
+            fail("configuration file changed during read; retry after saving edits")
+        return info, data, access_acl
     finally:
-        os.close(dir_fd)
+        os.close(fd)
 
 
-def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT):
+def verify_unchanged_file(dir_fd, name, expected_snapshot, limit, conflict_exit_code=1):
+    latest_snapshot = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
+    if not snapshots_match(latest_snapshot, expected_snapshot):
+        if conflict_exit_code == 4:
+            print("workspace navigator: configuration changed since it was read",
+                  file=sys.stderr)
+            raise SystemExit(conflict_exit_code)
+        fail("configuration file changed during update; retry after saving edits")
+
+
+def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT,
+                 conflict_exit_code=1):
     data = content.encode("utf-8")
     if len(data) > limit:
         fail("configuration data exceeds size limit")
@@ -84,20 +175,17 @@ def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT):
     temporary = ".workspace-navigator-" + secrets.token_hex(12) + ".tmp"
     fd = None
     try:
-        try:
-            current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            current = None
-        if current is not None:
-            if not stat.S_ISREG(current.st_mode):
-                fail("refusing to replace a non-regular configuration path")
-            if current.st_size > limit:
-                fail("existing configuration file exceeds size limit")
+        current_snapshot = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
+        current, _current_data, current_acl = current_snapshot
         mode = stat.S_IMODE(current.st_mode) if current is not None else 0o600
         fd = os.open(temporary,
                      os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      mode, dir_fd=dir_fd)
+        if current is not None:
+            os.fchown(fd, current.st_uid, current.st_gid)
         os.fchmod(fd, mode)
+        if current is not None:
+            restore_access_acl(fd, current_acl)
         view = memoryview(data)
         while view:
             written = os.write(fd, view)
@@ -107,22 +195,20 @@ def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT):
         os.fsync(fd)
         os.close(fd)
         fd = None
-        # Recheck immediately before replacement so a swapped symlink or
-        # special file is never silently replaced.
-        try:
-            latest = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            latest = None
-        if latest is not None and not stat.S_ISREG(latest.st_mode):
-            fail("refusing to replace a non-regular configuration path")
-        if (current is None) != (latest is None):
-            fail("configuration path changed during write")
-        if current is not None and (current.st_dev, current.st_ino) != (latest.st_dev, latest.st_ino):
-            fail("configuration path changed during write")
-        if expected_snapshot is not NO_EXPECTED_SNAPSHOT:
-            expected_info, expected_data = expected_snapshot
-            verify_unchanged_file(dir_fd, name, expected_info, expected_data, limit)
-        os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+        snapshot_to_preserve = (current_snapshot if expected_snapshot is NO_EXPECTED_SNAPSHOT
+                                else expected_snapshot)
+        verify_unchanged_file(dir_fd, name, snapshot_to_preserve, limit,
+                              conflict_exit_code)
+        if snapshot_to_preserve[0] is None:
+            try:
+                os.link(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd,
+                        follow_symlinks=False)
+            except FileExistsError:
+                fail("configuration path appeared during write")
+            os.unlink(temporary, dir_fd=dir_fd)
+        else:
+            os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         os.fsync(dir_fd)
     finally:
         if fd is not None:
@@ -134,33 +220,19 @@ def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT):
         os.close(dir_fd)
 
 
+def read_file(path, limit):
+    dir_fd, _name, data, _info, _access_acl = read_bytes(path, limit)
+    try:
+        sys.stdout.buffer.write(data)
+    finally:
+        os.close(dir_fd)
+
+
 def read_bytes(path, limit):
     dir_fd, name = split_target(path)
     try:
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-        fd = os.open(name, flags, dir_fd=dir_fd)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                fail("configuration path is not a regular file")
-            if info.st_size > limit:
-                fail("configuration file exceeds size limit")
-            chunks = []
-            remaining = limit + 1
-            while remaining:
-                chunk = os.read(fd, min(remaining, 8192))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
-            data = b"".join(chunks)
-            if len(data) > limit:
-                fail("configuration file exceeds size limit")
-            os.close(fd)
-            return dir_fd, name, data, info
-        except BaseException:
-            os.close(fd)
-            raise
+        info, data, access_acl = read_snapshot_at(dir_fd, name, limit)
+        return dir_fd, name, data, info, access_acl
     except BaseException:
         os.close(dir_fd)
         raise
@@ -202,30 +274,9 @@ def managed_loader_span(text):
     return start, end
 
 
-def verify_unchanged_file(dir_fd, name, info, data, limit):
-    if info is None:
-        try:
-            os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            return
-        fail("bindings file appeared during update; retry after saving edits")
-
-    latest_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                        dir_fd=dir_fd)
-    try:
-        latest = os.fstat(latest_fd)
-        latest_data = os.read(latest_fd, limit + 1)
-    finally:
-        os.close(latest_fd)
-    if ((latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns)
-            != (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-            or latest_data != data):
-        fail("bindings file changed during update; retry after saving edits")
-
-
 def sync_loader(path, limit):
     try:
-        dir_fd, name, data, info = read_bytes(path, limit)
+        dir_fd, name, data, info, access_acl = read_bytes(path, limit)
         existed = True
     except FileNotFoundError:
         dir_fd, name = split_target(path, create_parent=True)
@@ -253,14 +304,15 @@ def sync_loader(path, limit):
 
         # Refuse to overwrite a file that changed while the block was built.
         if existed:
-            verify_unchanged_file(dir_fd, name, info, data, limit)
+            verify_unchanged_file(dir_fd, name, (info, data, access_acl), limit)
 
         # Preserve an exact, recoverable copy before replacing an existing
         # config. The hard link cannot follow a symlink and keeps its mode/data.
         if existed:
             make_loader_backup(dir_fd, name)
 
-        atomic_write(path, limit, updated, expected_snapshot=(info, data))
+        atomic_write(path, limit, updated,
+                     expected_snapshot=(info, data, access_acl))
         print("changed")
     finally:
         os.close(dir_fd)
@@ -268,7 +320,7 @@ def sync_loader(path, limit):
 
 def remove_loader(path, limit):
     try:
-        dir_fd, name, data, info = read_bytes(path, limit)
+        dir_fd, name, data, info, access_acl = read_bytes(path, limit)
     except FileNotFoundError:
         print("unchanged")
         return
@@ -289,17 +341,77 @@ def remove_loader(path, limit):
             print("unchanged")
             return
 
-        verify_unchanged_file(dir_fd, name, info, data, limit)
+        verify_unchanged_file(dir_fd, name, (info, data, access_acl), limit)
         make_loader_backup(dir_fd, name)
-        atomic_write(path, limit, updated, expected_snapshot=(info, data))
+        atomic_write(path, limit, updated,
+                     expected_snapshot=(info, data, access_acl))
         print("changed")
     finally:
         os.close(dir_fd)
 
 
+def snapshot_revision(snapshot):
+    info, data, access_acl = snapshot
+    if info is None:
+        return "missing"
+    fields = [
+        stat_snapshot(info),
+        hashlib.sha256(data).hexdigest(),
+        hashlib.sha256(access_acl).hexdigest() if access_acl is not None else None,
+    ]
+    encoded = json.dumps(fields, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def read_snapshot(path, limit):
+    dir_fd, name, data, info, access_acl = read_bytes(path, limit)
+    try:
+        try:
+            content = data.decode("utf-8")
+        except UnicodeDecodeError:
+            fail("configuration file is not valid UTF-8")
+        snapshot = (info, data, access_acl)
+        result = {"content": content, "revision": snapshot_revision(snapshot)}
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    finally:
+        os.close(dir_fd)
+
+
+def read_stdin_json_text(limit):
+    wire = sys.stdin.buffer.readline(limit * 6 + 3)
+    if not wire.endswith(b"\n"):
+        fail("configuration input exceeds size limit or is incomplete")
+    try:
+        content = json.loads(wire.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        fail("configuration input is not valid JSON text")
+    if not isinstance(content, str):
+        fail("configuration input must be a JSON string")
+    if len(content.encode("utf-8")) > limit:
+        fail("configuration data exceeds size limit")
+    return content
+
+
+def write_snapshot(path, limit, expected_revision):
+    content = read_stdin_json_text(limit)
+    dir_fd, name = split_target(path, create_parent=True)
+    try:
+        current_snapshot = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
+    finally:
+        os.close(dir_fd)
+
+    if snapshot_revision(current_snapshot) != expected_revision:
+        print("workspace navigator: configuration changed since it was read",
+              file=sys.stderr)
+        raise SystemExit(4)
+
+    atomic_write(path, limit, content, expected_snapshot=current_snapshot,
+                 conflict_exit_code=4)
+
+
 def main():
     if len(sys.argv) < 4:
-        fail("usage: safe-config-file.py read|write|sync-loader|remove-loader PATH LIMIT [CONTENT]")
+        fail("usage: safe-config-file.py read|read-snapshot|write|write-snapshot|sync-loader|remove-loader PATH LIMIT [REVISION]")
     operation, path, limit_text = sys.argv[1:4]
     try:
         limit = int(limit_text)
@@ -309,8 +421,12 @@ def main():
         fail("size limit is out of range")
     if operation == "read" and len(sys.argv) == 4:
         read_file(path, limit)
+    elif operation == "read-snapshot" and len(sys.argv) == 4:
+        read_snapshot(path, limit)
     elif operation == "write" and len(sys.argv) == 5:
         atomic_write(path, limit, sys.argv[4])
+    elif operation == "write-snapshot" and len(sys.argv) == 5:
+        write_snapshot(path, limit, sys.argv[4])
     elif operation == "sync-loader" and len(sys.argv) == 4:
         sync_loader(path, limit)
     elif operation == "remove-loader" and len(sys.argv) == 4:
