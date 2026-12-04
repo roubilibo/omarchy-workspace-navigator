@@ -55,7 +55,7 @@ hl.bind("ALT + SHIFT + TAB", function()
 end, { description = "Workspace Navigator: previous window" })
 
 hl.unbind("ALT")
-hl.bind("ALT", function()
+hl.bind("ALT + ALT_L", function()
   if not _G.__workspace_navigator_alt_tab_pending then return end
   _G.__workspace_navigator_alt_tab_pending = false
   hl.exec_cmd("omarchy-shell roubilibo.workspace-navigator altTabCommit")
