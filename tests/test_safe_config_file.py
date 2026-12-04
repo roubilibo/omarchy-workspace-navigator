@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import stat
 import struct
 import subprocess
 import sys
@@ -90,8 +91,8 @@ class SafeConfigFileTests(unittest.TestCase):
         self.bindings.write_text(original, encoding="utf-8")
         make_backup = safe_config_file.make_loader_backup
 
-        def save_after_snapshot_check(dir_fd, name):
-            make_backup(dir_fd, name)
+        def save_after_snapshot_check(dir_fd, name, snapshot, limit):
+            make_backup(dir_fd, name, snapshot, limit)
             with self.bindings.open("a", encoding="utf-8") as bindings_file:
                 bindings_file.write(intervening_edit)
 
@@ -108,6 +109,9 @@ class SafeConfigFileTests(unittest.TestCase):
         self.assertNotIn(safe_config_file.LOADER_BEGIN,
                          self.bindings.read_text(encoding="utf-8"))
         self.assertIn("changed during update", errors.getvalue())
+        backups = list(self.bindings.parent.glob("bindings.lua.workspace-navigator-*.bak"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), original)
 
     def test_remove_loader_preserves_edit_saved_after_snapshot_check(self):
         original = (
@@ -119,8 +123,8 @@ class SafeConfigFileTests(unittest.TestCase):
         self.bindings.write_text(original, encoding="utf-8")
         make_backup = safe_config_file.make_loader_backup
 
-        def save_after_snapshot_check(dir_fd, name):
-            make_backup(dir_fd, name)
+        def save_after_snapshot_check(dir_fd, name, snapshot, limit):
+            make_backup(dir_fd, name, snapshot, limit)
             with self.bindings.open("a", encoding="utf-8") as bindings_file:
                 bindings_file.write(intervening_edit)
 
@@ -135,6 +139,9 @@ class SafeConfigFileTests(unittest.TestCase):
             original + intervening_edit,
         )
         self.assertIn("changed during update", errors.getvalue())
+        backups = list(self.bindings.parent.glob("bindings.lua.workspace-navigator-*.bak"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), original)
 
     def test_atomic_write_preserves_owner_group_and_mode(self):
         self.bindings.write_text("original\n", encoding="utf-8")
@@ -148,6 +155,26 @@ class SafeConfigFileTests(unittest.TestCase):
                          (before.st_uid, before.st_gid, before.st_mode & 0o7777))
         self.assertEqual(self.bindings.read_text(encoding="utf-8"), "updated\n")
 
+    def test_snapshot_detects_metadata_change_with_same_content_and_mode(self):
+        self.bindings.write_text("original\n", encoding="utf-8")
+        dir_fd, name, data, info, access_acl = safe_config_file.read_bytes(
+            self.bindings, 65536
+        )
+        try:
+            original_mode = stat.S_IMODE(info.st_mode)
+            self.bindings.chmod(original_mode ^ 0o100)
+            self.bindings.chmod(original_mode)
+            latest = safe_config_file.read_snapshot_at(dir_fd, name, 65536)
+        finally:
+            os.close(dir_fd)
+
+        self.assertEqual(latest[1:], (data, access_acl))
+        self.assertEqual(stat.S_IMODE(latest[0].st_mode), original_mode)
+        self.assertNotEqual(latest[0].st_ctime_ns, info.st_ctime_ns)
+        self.assertFalse(
+            safe_config_file.snapshots_match(latest, (info, data, access_acl))
+        )
+
     def test_atomic_write_copies_access_acl_to_replacement(self):
         self.bindings.write_text("original\n", encoding="utf-8")
         entries = [
@@ -155,21 +182,67 @@ class SafeConfigFileTests(unittest.TestCase):
             (0x02, 4, os.getuid() + 1000),
             (0x04, 4, 0xFFFFFFFF),
             (0x10, 4, 0xFFFFFFFF),
-            (0x20, 0, 0xFFFFFFFF),
+            (0x20, 4, 0xFFFFFFFF),
         ]
         acl = struct.pack("<I", 2) + b"".join(
             struct.pack("<HHI", *entry) for entry in entries
         )
         try:
             os.setxattr(self.bindings, safe_config_file.ACCESS_ACL_XATTR, acl)
+            default_acl = struct.pack("<I", 2) + b"".join(
+                struct.pack("<HHI", *entry) for entry in [
+                    (0x01, 7, 0xFFFFFFFF),
+                    (0x02, 4, os.getuid() + 1000),
+                    (0x04, 4, 0xFFFFFFFF),
+                    (0x10, 4, 0xFFFFFFFF),
+                    (0x20, 4, 0xFFFFFFFF),
+                ]
+            )
+            os.setxattr(self.bindings.parent, "system.posix_acl_default", default_acl)
         except OSError as error:
             if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
                 self.skipTest("filesystem does not support POSIX ACL xattrs")
             raise
         before_acl = os.getxattr(self.bindings, safe_config_file.ACCESS_ACL_XATTR)
+        before = self.bindings.stat()
+        self.bindings.parent.chmod(0o755)
+        original_replace = os.replace
+        staged_metadata = {}
 
-        safe_config_file.atomic_write(self.bindings, 65536, "updated\n")
+        def verify_private_staging(source, target, **kwargs):
+            staging_fd = kwargs["src_dir_fd"]
+            staging_info = os.fstat(staging_fd)
+            staging_acl = os.getxattr(staging_fd, safe_config_file.ACCESS_ACL_XATTR)
+            staged_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW,
+                                dir_fd=staging_fd)
+            try:
+                staged_acl = os.getxattr(staged_fd, safe_config_file.ACCESS_ACL_XATTR)
+                staged_mode = stat.S_IMODE(os.fstat(staged_fd).st_mode)
+            finally:
+                os.close(staged_fd)
+            staged_metadata.update(
+                directory_mode=stat.S_IMODE(staging_info.st_mode),
+                directory_acl=staging_acl,
+                file_mode=staged_mode,
+                acl=staged_acl,
+            )
+            return original_replace(source, target, **kwargs)
 
+        with patch.object(safe_config_file.os, "replace",
+                          side_effect=verify_private_staging):
+            safe_config_file.atomic_write(self.bindings, 65536, "updated\n")
+
+        self.assertEqual(staged_metadata["directory_mode"], 0o700)
+        staging_acl_entries = [
+            struct.unpack_from("<HHI", staged_metadata["directory_acl"], offset)
+            for offset in range(4, len(staged_metadata["directory_acl"]), 8)
+        ]
+        self.assertEqual(next(entry[1] for entry in staging_acl_entries
+                              if entry[0] == 0x10), 0)
+        self.assertEqual(next(entry[1] for entry in staging_acl_entries
+                              if entry[0] == 0x20), 0)
+        self.assertEqual(staged_metadata["file_mode"], stat.S_IMODE(before.st_mode))
+        self.assertEqual(staged_metadata["acl"], before_acl)
         self.assertEqual(
             os.getxattr(self.bindings, safe_config_file.ACCESS_ACL_XATTR),
             before_acl,

@@ -73,16 +73,16 @@ def split_target(path, create_parent=False):
 
 
 def stat_snapshot(info):
-    # Creating the recoverable hard-link backup changes ctime and link count
-    # without changing the file being edited; compare its data and ACL below.
     return (
         info.st_dev,
         info.st_ino,
         info.st_mode,
         info.st_uid,
         info.st_gid,
+        info.st_nlink,
         info.st_size,
         info.st_mtime_ns,
+        info.st_ctime_ns,
     )
 
 
@@ -106,6 +106,85 @@ def restore_access_acl(fd, access_acl):
         unsupported = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
         if error.errno not in unsupported or access_acl is not None:
             raise
+
+
+def create_private_staging_directory(dir_fd):
+    for _ in range(100):
+        name = ".workspace-navigator-" + secrets.token_hex(12)
+        try:
+            os.mkdir(name, 0o700, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+
+        stage_fd = None
+        try:
+            stage_fd = os.open(
+                name,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=dir_fd,
+            )
+            # Inherited ACLs can add named entries. Clearing the group/other
+            # mode bits also clears their ACL mask, keeping the staging area
+            # private until the final file is published.
+            os.fchmod(stage_fd, 0o700)
+            stage_info = os.fstat(stage_fd)
+            if stat.S_IMODE(stage_info.st_mode) != 0o700:
+                fail("could not make the configuration staging directory private")
+            return name, stage_fd
+        except BaseException:
+            if stage_fd is not None:
+                os.close(stage_fd)
+            try:
+                os.rmdir(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+            raise
+    fail("could not create a private configuration staging directory")
+
+
+def write_staged_file(stage_fd, name, data, info=None, access_acl=None):
+    fd = os.open(
+        name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+        dir_fd=stage_fd,
+    )
+    try:
+        if info is not None:
+            os.fchown(fd, info.st_uid, info.st_gid)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                fail("could not finish writing configuration file")
+            view = view[written:]
+
+        mode = stat.S_IMODE(info.st_mode) if info is not None else 0o600
+        os.fchmod(fd, mode)
+        if info is not None:
+            restore_access_acl(fd, access_acl)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def remove_private_staging_directory(dir_fd, name, stage_fd, temporary_name):
+    try:
+        try:
+            os.unlink(temporary_name, dir_fd=stage_fd)
+        except FileNotFoundError:
+            pass
+
+        stage_info = os.fstat(stage_fd)
+        path_info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if (stat.S_ISDIR(path_info.st_mode)
+                and (path_info.st_dev, path_info.st_ino)
+                == (stage_info.st_dev, stage_info.st_ino)):
+            os.rmdir(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(stage_fd)
 
 
 def read_fd(fd, limit):
@@ -172,29 +251,16 @@ def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT,
     if len(data) > limit:
         fail("configuration data exceeds size limit")
     dir_fd, name = split_target(path, create_parent=True)
-    temporary = ".workspace-navigator-" + secrets.token_hex(12) + ".tmp"
-    fd = None
+    try:
+        stage_name, stage_fd = create_private_staging_directory(dir_fd)
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    temporary = "replacement"
     try:
         current_snapshot = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
         current, _current_data, current_acl = current_snapshot
-        mode = stat.S_IMODE(current.st_mode) if current is not None else 0o600
-        fd = os.open(temporary,
-                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                     mode, dir_fd=dir_fd)
-        if current is not None:
-            os.fchown(fd, current.st_uid, current.st_gid)
-        os.fchmod(fd, mode)
-        if current is not None:
-            restore_access_acl(fd, current_acl)
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                fail("could not finish writing configuration file")
-            view = view[written:]
-        os.fsync(fd)
-        os.close(fd)
-        fd = None
+        write_staged_file(stage_fd, temporary, data, current, current_acl)
 
         snapshot_to_preserve = (current_snapshot if expected_snapshot is NO_EXPECTED_SNAPSHOT
                                 else expected_snapshot)
@@ -202,22 +268,20 @@ def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT,
                               conflict_exit_code)
         if snapshot_to_preserve[0] is None:
             try:
-                os.link(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd,
+                os.link(temporary, name, src_dir_fd=stage_fd, dst_dir_fd=dir_fd,
                         follow_symlinks=False)
             except FileExistsError:
                 fail("configuration path appeared during write")
-            os.unlink(temporary, dir_fd=dir_fd)
+            os.unlink(temporary, dir_fd=stage_fd)
         else:
-            os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.replace(temporary, name, src_dir_fd=stage_fd, dst_dir_fd=dir_fd)
+        os.fsync(stage_fd)
         os.fsync(dir_fd)
     finally:
-        if fd is not None:
-            os.close(fd)
         try:
-            os.unlink(temporary, dir_fd=dir_fd)
-        except FileNotFoundError:
-            pass
-        os.close(dir_fd)
+            remove_private_staging_directory(dir_fd, stage_name, stage_fd, temporary)
+        finally:
+            os.close(dir_fd)
 
 
 def read_file(path, limit):
@@ -238,18 +302,34 @@ def read_bytes(path, limit):
         raise
 
 
-def make_loader_backup(dir_fd, name):
+def make_loader_backup(dir_fd, name, snapshot, limit):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base = name + ".workspace-navigator-" + stamp + ".bak"
-    for suffix in range(100):
-        backup = base if suffix == 0 else base[:-4] + "-" + str(suffix) + ".bak"
-        try:
-            os.link(name, backup, src_dir_fd=dir_fd, dst_dir_fd=dir_fd,
-                    follow_symlinks=False)
-            return
-        except FileExistsError:
-            continue
-    fail("could not create a unique bindings backup")
+    info, data, access_acl = snapshot
+    if info is None:
+        fail("cannot back up a missing configuration file")
+
+    stage_name, stage_fd = create_private_staging_directory(dir_fd)
+    temporary = "backup"
+    try:
+        # A hard link to the live config is not a snapshot: an editor that
+        # writes in place would mutate the backup too. Copy the bytes and
+        # metadata into the private staging directory before publishing it.
+        write_staged_file(stage_fd, temporary, data, info, access_acl)
+        verify_unchanged_file(dir_fd, name, snapshot, limit)
+
+        for suffix in range(100):
+            backup = base if suffix == 0 else base[:-4] + "-" + str(suffix) + ".bak"
+            try:
+                os.link(temporary, backup, src_dir_fd=stage_fd, dst_dir_fd=dir_fd,
+                        follow_symlinks=False)
+                os.fsync(dir_fd)
+                return backup
+            except FileExistsError:
+                continue
+        fail("could not create a unique bindings backup")
+    finally:
+        remove_private_staging_directory(dir_fd, stage_name, stage_fd, temporary)
 
 
 def managed_loader_span(text):
@@ -307,9 +387,9 @@ def sync_loader(path, limit):
             verify_unchanged_file(dir_fd, name, (info, data, access_acl), limit)
 
         # Preserve an exact, recoverable copy before replacing an existing
-        # config. The hard link cannot follow a symlink and keeps its mode/data.
+        # config, independent from subsequent in-place saves.
         if existed:
-            make_loader_backup(dir_fd, name)
+            make_loader_backup(dir_fd, name, (info, data, access_acl), limit)
 
         atomic_write(path, limit, updated,
                      expected_snapshot=(info, data, access_acl))
@@ -342,7 +422,7 @@ def remove_loader(path, limit):
             return
 
         verify_unchanged_file(dir_fd, name, (info, data, access_acl), limit)
-        make_loader_backup(dir_fd, name)
+        make_loader_backup(dir_fd, name, (info, data, access_acl), limit)
         atomic_write(path, limit, updated,
                      expected_snapshot=(info, data, access_acl))
         print("changed")
