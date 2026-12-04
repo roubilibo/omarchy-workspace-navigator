@@ -53,12 +53,13 @@ class MenuSnapshotFlowTests(unittest.TestCase):
         self.assertIn("stdinEnabled: true", body)
         self.assertIn("JSON.stringify(root.settingsWriteText)", body)
         self.assertIn("root.settingsReadPending = true", body)
-        self.assertIn("root.mergeSettings(values, root.settingsPendingChanges)", panel)
+        self.assertIn("root.mergeSettings(values, root.settingsPendingChanges,", panel)
         self.assertIn("root.acknowledgeSettingsWrite()", body)
         self.assertIn("JSON.stringify(pending[key]) === JSON.stringify(written[key])",
                       panel)
         self.assertIn("root.saveSettings({ altTabScope: root.altTabScope })", panel)
-        self.assertIn("root.saveSettings({ workspaceIds: created })", panel)
+        self.assertIn("root.queueWorkspaceMembership(id, true)", panel)
+        self.assertIn("root.queueWorkspaceMembership(id, false)", panel)
 
         read_match = re.search(
             r"Process\s*\{\s*id: settingsReadProcess(?P<body>.*?)\n  \}",
@@ -67,8 +68,8 @@ class MenuSnapshotFlowTests(unittest.TestCase):
         )
         self.assertIsNotNone(read_match)
         self.assertIn('"read-snapshot"', read_match.group("body"))
-        self.assertIn("root.settingsWriteRevision = snapshot.revision",
-                      read_match.group("body"))
+        self.assertIn("revision = snapshot.revision", read_match.group("body"))
+        self.assertIn("root.settingsWriteRevision = revision", read_match.group("body"))
 
 
 if __name__ == "__main__":

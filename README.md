@@ -116,10 +116,12 @@ The plugin can also be opened directly without a keybinding:
 omarchy-shell shell toggle roubilibo.workspace-navigator
 ```
 
-Update an existing installation with:
+Update the plugin and reinstall the dispatcher wrapper so uninstall uses the
+current cleanup code.
 
 ```bash
-omarchy plugin update roubilibo.workspace-navigator
+omarchy plugin update roubilibo.workspace-navigator &&
+  install -Dm755 ~/.config/omarchy/plugins/roubilibo.workspace-navigator/bin/omarchy ~/.local/bin/omarchy
 ```
 
 To remove it:

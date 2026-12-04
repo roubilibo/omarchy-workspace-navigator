@@ -6,6 +6,24 @@ function positiveId(value) {
     ? id : -1
 }
 
+function workspaceIdsAfterChanges(values, changes) {
+  var ids = []
+  var existing = Array.isArray(values) ? values : []
+  for (var i = 0; i < existing.length; i++) {
+    var id = positiveId(existing[i])
+    if (id > 0 && ids.indexOf(id) === -1) ids.push(id)
+  }
+  for (var j = 0; j < changes.length; j++) {
+    var change = changes[j]
+    var index = ids.indexOf(change.id)
+    if (change.present && index < 0)
+      ids.push(change.id)
+    else if (!change.present && index >= 0)
+      ids.splice(index, 1)
+  }
+  return ids.sort(function(left, right) { return left - right })
+}
+
 function blockOf(id, slotsPerMonitor) {
   id = positiveId(id)
   var slots = Number(slotsPerMonitor)

@@ -176,6 +176,8 @@ Item {
   property var settingsBaseValues: ({})
   property var settingsPendingChanges: ({})
   property var settingsWriteChanges: ({})
+  property var settingsPendingWorkspaceChanges: []
+  property int settingsWriteWorkspaceChangeCount: 0
   property bool settingsBaseValid: false
   property bool settingsWriteDirty: false
   property bool settingsReadPending: false
@@ -228,33 +230,26 @@ Item {
     return root.copySettingsObject(settings)
   }
 
-  function mergeSettings(base, changes) {
+  function mergeSettings(base, changes, workspaceChanges) {
     var merged = root.copySettingsObject(base)
     var keys = Object.keys(changes || {})
     for (var i = 0; i < keys.length; i++) {
       var value = changes[keys[i]]
       merged[keys[i]] = Array.isArray(value) ? value.slice(0) : value
     }
+    if (workspaceChanges.length > 0)
+      merged.workspaceIds = WorkspaceModel.workspaceIdsAfterChanges(merged.workspaceIds, workspaceChanges)
     return merged
   }
 
-  function loadSettings(raw) {
-    var settings = root.parseSettingsObject(raw)
-    if (!settings) return false
+  function loadSettings(settings) {
     if (settings.altTabScope === "all" || settings.altTabScope === "workspace")
       root.altTabScope = settings.altTabScope
-    if (Array.isArray(settings.workspaceIds)) {
-      var workspaceIds = []
-      for (var i = 0; i < settings.workspaceIds.length; i++) {
-        var id = root.positiveWorkspaceId(settings.workspaceIds[i])
-        if (id > 0 && workspaceIds.indexOf(id) < 0)
-          workspaceIds.push(id)
-      }
-      workspaceIds.sort(function(left, right) { return left - right })
+    var workspaceIds = WorkspaceModel.workspaceIdsAfterChanges(settings.workspaceIds, [])
+    if (JSON.stringify(workspaceIds) !== JSON.stringify(root.createdWorkspaceIds)) {
       root.createdWorkspaceIds = workspaceIds
       root.workspaceRevision += 1
     }
-    return true
   }
 
   function saveSettings(changes) {
@@ -269,6 +264,17 @@ Item {
     if (!settingsWriteProcess.running) root.startSettingsWrite()
   }
 
+  function queueWorkspaceMembership(workspaceId, present) {
+    var id = root.positiveWorkspaceId(workspaceId)
+    if (id < 1) return
+    var change = { id: id, present: present }
+    root.createdWorkspaceIds = WorkspaceModel.workspaceIdsAfterChanges(
+      root.createdWorkspaceIds, [change])
+    root.settingsPendingWorkspaceChanges = root.settingsPendingWorkspaceChanges.concat([change])
+    root.settingsWriteDirty = true
+    root.startSettingsWrite()
+  }
+
   function acknowledgeSettingsWrite() {
     var pending = root.copySettingsObject(root.settingsPendingChanges)
     var written = root.settingsWriteChanges
@@ -281,7 +287,12 @@ Item {
     }
     root.settingsPendingChanges = pending
     root.settingsWriteChanges = ({})
+    // Only acknowledge the changes included when this write started.
+    root.settingsPendingWorkspaceChanges = root.settingsPendingWorkspaceChanges.slice(
+      root.settingsWriteWorkspaceChangeCount)
+    root.settingsWriteWorkspaceChangeCount = 0
     root.settingsWriteDirty = Object.keys(pending).length > 0
+      || root.settingsPendingWorkspaceChanges.length > 0
   }
 
   function refreshDestinationPreviewWallpaper() {
@@ -293,8 +304,10 @@ Item {
     if (!root.settingsWriteDirty || settingsWriteProcess.running) return
     if (!root.settingsBaseValid || root.settingsReadPending || settingsReadProcess.running) return
     root.settingsWriteChanges = root.copySettingsObject(root.settingsPendingChanges)
+    var workspaceChanges = root.settingsPendingWorkspaceChanges
+    root.settingsWriteWorkspaceChangeCount = workspaceChanges.length
     root.settingsWriteText = JSON.stringify(
-      root.mergeSettings(root.settingsBaseValues, root.settingsWriteChanges), null, 2) + "\n"
+      root.mergeSettings(root.settingsBaseValues, root.settingsWriteChanges, workspaceChanges), null, 2) + "\n"
     root.settingsWriteDirty = false
     settingsWriteProcess.running = true
   }
@@ -1226,10 +1239,7 @@ Item {
   }
 
   function finishWorkspaceCreate(id) {
-    var created = root.createdWorkspaceIds.slice(0)
-    if (created.indexOf(id) === -1) created.push(id)
-    root.createdWorkspaceIds = created
-    root.saveSettings({ workspaceIds: created })
+    root.queueWorkspaceMembership(id, true)
     root.workspaceRevision += 1
 
     try {
@@ -2211,13 +2221,7 @@ Item {
 
   function finishWorkspaceDelete(id) {
     if (id < 1) return
-    var remaining = []
-    for (var i = 0; i < root.createdWorkspaceIds.length; i++) {
-      if (root.positiveWorkspaceId(root.createdWorkspaceIds[i]) !== id)
-        remaining.push(root.createdWorkspaceIds[i])
-    }
-    root.createdWorkspaceIds = remaining
-    root.saveSettings({ workspaceIds: remaining })
+    root.queueWorkspaceMembership(id, false)
     try { Hyprland.refreshWorkspaces() } catch (e) {}
     root.workspaceRevision += 1
     Qt.callLater(function() {
@@ -2582,7 +2586,8 @@ Item {
         settingsReadProcess.running = true
         return
       }
-      var revisionReady = false
+      var values = null
+      var revision = "missing"
       if (exitCode === 0) {
         var snapshot = null
         try { snapshot = JSON.parse(settingsReadOutput.text) } catch (e) {
@@ -2590,28 +2595,25 @@ Item {
         }
         if (snapshot && typeof snapshot.content === "string"
             && typeof snapshot.revision === "string") {
-          var values = root.parseSettingsObject(snapshot.content)
-          if (values) {
-            root.settingsBaseValues = values
-            root.settingsBaseValid = true
-            root.settingsWriteRevision = snapshot.revision
-            revisionReady = true
-            var merged = root.mergeSettings(values, root.settingsPendingChanges)
-            root.loadSettings(JSON.stringify(merged))
-            if (Object.keys(root.settingsPendingChanges).length > 0)
-              root.settingsWriteDirty = true
-          } else
+          values = root.parseSettingsObject(snapshot.content)
+          revision = snapshot.revision
+          if (!values)
             console.warn("workspace overview: settings file is not a JSON object")
         } else if (snapshot !== null)
           console.warn("workspace overview: invalid settings snapshot")
       } else if (exitCode === 3) {
-        root.settingsBaseValues = ({})
-        root.settingsBaseValid = true
-        root.settingsWriteRevision = "missing"
-        revisionReady = true
+        values = ({})
       } else
         console.warn("workspace overview: could not read settings safely", exitCode)
-      if (revisionReady && root.settingsWriteDirty) root.startSettingsWrite()
+      if (values === null) return
+      root.settingsBaseValues = values
+      root.settingsBaseValid = true
+      root.settingsWriteRevision = revision
+      root.loadSettings(root.mergeSettings(values, root.settingsPendingChanges,
+        root.settingsPendingWorkspaceChanges))
+      root.settingsWriteDirty = Object.keys(root.settingsPendingChanges).length > 0
+        || root.settingsPendingWorkspaceChanges.length > 0
+      if (root.settingsWriteDirty) root.startSettingsWrite()
     }
   }
 
