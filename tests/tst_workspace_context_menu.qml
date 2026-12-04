@@ -12,9 +12,20 @@ TestCase {
 
   property var menuInstance: null
 
+  QtObject {
+    id: testTranslations
+    property string language: "en"
+
+    function t(key, fallback) {
+      if (key === "workspace.label" && language === "id") return "Ruang %1"
+      return fallback
+    }
+  }
+
   Component {
     id: menuFactory
     WorkspaceContextMenu {
+      strings: testTranslations
       width: 320
       workspaceId: 7
       workspaceName: "<img src=\"https://example.invalid/pixel\">"
@@ -70,6 +81,7 @@ TestCase {
   }
 
   function init() {
+    testTranslations.language = "en"
     menuInstance = createTemporaryObject(menuFactory, testCase)
     verify(menuInstance !== null, "menu component should load")
     focusSpy.clear()
@@ -90,6 +102,16 @@ TestCase {
     verify(title !== null, "workspace title should exist")
     compare(title.textFormat, Text.PlainText)
     compare(title.text, "<img src=\"https://example.invalid/pixel\">")
+  }
+
+  function test_workspaceLabelReactsToLanguageChanges() {
+    menuInstance.workspaceName = ""
+    var title = findChild(menuInstance, "workspaceContextTitle")
+    verify(title !== null)
+    compare(title.text, "WS 7")
+
+    testTranslations.language = "id"
+    tryCompare(title, "text", "Ruang 7")
   }
 
   function test_workspaceActionsEmitRequests() {

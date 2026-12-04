@@ -87,16 +87,21 @@ omarchy plugin add https://github.com/roubilibo/omarchy-workspace-navigator.git 
 install -Dm755 ~/.config/omarchy/plugins/roubilibo.workspace-navigator/bin/omarchy ~/.local/bin/omarchy
 ```
 
-The second command installs a user-level dispatcher wrapper. It forwards all
-Omarchy commands unchanged, and removes this plugin's Setup menu entry after a
-successful uninstall. The wrapper removes itself after uninstalling this
-plugin, so the packaged Omarchy dispatcher is used normally afterward.
+The second command installs a user-level dispatcher wrapper. It forwards
+ordinary Omarchy commands and synchronizes this plugin's Hyprland bindings when
+it is enabled, disabled, updated, or removed. Use `omarchy plugin enable`,
+`disable`, `update`, and `remove` through the wrapper. After a successful
+uninstall, it removes this plugin's Setup menu entry and managed keybinding
+loader, then removes itself so the packaged Omarchy dispatcher is used normally.
 
 When enabled, the plugin adds its managed loader block to
 `~/.config/hypr/bindings.lua` and reloads Hyprland if the file changes. It
-backs up an existing bindings file before editing it. The loader checks
-`shell.json`, so the shortcuts are inactive while the plugin is disabled or
-removed.
+backs up an existing bindings file before editing it. The dispatcher wrapper
+reloads Hyprland after this plugin is enabled or disabled, restoring Omarchy's
+default shortcuts when the plugin is off.
+
+The overview follows Omarchy's selected language live. English and Indonesian
+catalogs are included; other languages use the English fallback.
 
 The source is organized by responsibility: `src/Panel.qml` coordinates plugin
 state, reusable QML UI lives in `src/components/`, and shared JavaScript logic

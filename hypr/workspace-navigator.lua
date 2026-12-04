@@ -16,12 +16,10 @@ end
 -- disabled or removed from shell.json, leave Omarchy's default bindings alone.
 local function enabled()
   local file = io.open((os.getenv("HOME") or "") .. "/.config/omarchy/shell.json", "r")
-  if not file then
-    return true
-  end
+  if not file then return false end
   local text = file:read("a") or ""
   file:close()
-  return text:find('"roubilibo.workspace-navigator"', 1, true) ~= nil
+  return text:find('"id"%s*:%s*"roubilibo%.workspace%-navigator"') ~= nil
 end
 
 if not enabled() then

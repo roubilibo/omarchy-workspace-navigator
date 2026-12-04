@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Forward Omarchy commands and clean this plugin's Setup entry on removal."""
+"""Forward Omarchy commands and synchronize this plugin's integration state."""
 
 import os
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,9 +16,12 @@ OMARCHY = Path("/usr/share/omarchy/bin/omarchy")
 PLUGIN_REMOVE = Path("/usr/share/omarchy/bin/omarchy-plugin-remove")
 PLUGIN_ID = "roubilibo.workspace-navigator"
 PLUGIN_DIR = Path.home() / ".config/omarchy/plugins" / PLUGIN_ID
+SAFE_CONFIG_HELPER = PLUGIN_DIR / "bin/safe-config-file.py"
+HYPR_BINDINGS_FILE = Path.home() / ".config/hypr/bindings.lua"
 MENU_FILE = Path.home() / ".config/omarchy/extensions/omarchy-menu.jsonc"
 INSTALLED_WRAPPER = Path.home() / ".local/bin/omarchy"
 MAX_MENU_SIZE = 1024 * 1024
+MAX_BINDINGS_SIZE = 65536
 
 MENU_ENTRY = re.compile(
     r'^[ \t]*"setup\.workspace-navigator"[ \t]*:[ \t]*\{'
@@ -198,6 +202,117 @@ def remove_installed_wrapper():
         pass
 
 
+def run_loader_helper(helper, operation):
+    return subprocess.run(
+        [sys.executable, str(helper), operation,
+         str(HYPR_BINDINGS_FILE), str(MAX_BINDINGS_SIZE)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def reload_hyprland():
+    try:
+        result = subprocess.run(["hyprctl", "reload"], check=False)
+    except OSError as error:
+        print(f"omarchy wrapper: plugin state changed, but Hyprland reload failed: {error}",
+              file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        print("omarchy wrapper: plugin state changed, but Hyprland reload failed",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def run_plugin_enable_disable(action, argv):
+    if action == "enable":
+        sync = run_loader_helper(SAFE_CONFIG_HELPER, "sync-loader")
+        if sync.returncode != 0:
+            if sync.stderr:
+                sys.stderr.write(sync.stderr)
+            print("omarchy wrapper: could not prepare Workspace Navigator keybindings",
+                  file=sys.stderr)
+            return sync.returncode or 1
+        loader_added = sync.stdout.strip() == "changed"
+
+    result = subprocess.run([str(OMARCHY), *argv], check=False)
+    if result.returncode != 0:
+        if action == "enable" and loader_added:
+            rollback = run_loader_helper(SAFE_CONFIG_HELPER, "remove-loader")
+            if rollback.returncode != 0:
+                if rollback.stderr:
+                    sys.stderr.write(rollback.stderr)
+                print("omarchy wrapper: could not roll back the unused keybinding loader",
+                      file=sys.stderr)
+        return result.returncode
+
+    return result.returncode if reload_hyprland() else 1
+
+
+def stage_config_helper():
+    if not SAFE_CONFIG_HELPER.is_file():
+        raise OSError("Workspace Navigator safe config helper is missing")
+    directory = tempfile.TemporaryDirectory(prefix="workspace-navigator-remove-")
+    staged = Path(directory.name) / "safe-config-file.py"
+    try:
+        shutil.copyfile(SAFE_CONFIG_HELPER, staged)
+        os.chmod(staged, 0o600)
+    except BaseException:
+        directory.cleanup()
+        raise
+    return directory, staged
+
+
+def run_plugin_remove(argv):
+    if any(argument in ("-h", "--help") for argument in argv[2:]):
+        os.execv(OMARCHY, [str(OMARCHY), *argv])
+
+    was_installed = os.path.lexists(PLUGIN_DIR)
+    staged_directory = None
+    staged_helper = None
+    if was_installed:
+        try:
+            staged_directory, staged_helper = stage_config_helper()
+        except OSError as error:
+            print(f"omarchy wrapper: cannot prepare safe keybinding cleanup: {error}",
+                  file=sys.stderr)
+            return 1
+
+    try:
+        result = subprocess.run([str(PLUGIN_REMOVE), *argv[2:]], check=False)
+        if result.returncode != 0:
+            return result.returncode
+        if not was_installed or os.path.lexists(PLUGIN_DIR):
+            return result.returncode
+
+        cleanup_errors = []
+        loader_cleanup = run_loader_helper(staged_helper, "remove-loader")
+        if loader_cleanup.returncode != 0:
+            if loader_cleanup.stderr:
+                sys.stderr.write(loader_cleanup.stderr)
+            cleanup_errors.append("could not remove the managed Hyprland loader")
+
+        try:
+            remove_setup_entry()
+        except (OSError, UnicodeError, ValueError) as error:
+            cleanup_errors.append(f"could not clean the Setup menu entry: {error}")
+
+        if not reload_hyprland():
+            cleanup_errors.append("could not reload Hyprland after removal")
+
+        remove_installed_wrapper()
+        if cleanup_errors:
+            print("omarchy wrapper: plugin was removed, but "
+                  + "; ".join(cleanup_errors), file=sys.stderr)
+            return 1
+        return result.returncode
+    finally:
+        if staged_directory is not None:
+            staged_directory.cleanup()
+
+
 def main(argv):
     if argv and argv[0] == "--remove-setup-entry":
         try:
@@ -207,28 +322,18 @@ def main(argv):
             print(f"omarchy wrapper: {error}", file=sys.stderr)
             return 1
 
-    if len(argv) >= 2 and argv[0] == "plugin" and argv[1] in ("remove", "rm"):
-        if any(argument in ("-h", "--help") for argument in argv[2:]):
-            os.execv(OMARCHY, [str(OMARCHY), *sys.argv[1:]])
+    if len(argv) >= 3 and argv[0] == "plugin" \
+            and argv[1] in ("enable", "disable", "update") \
+            and argv[2] == PLUGIN_ID:
+        if any(argument in ("-h", "--help") for argument in argv[3:]):
+            os.execv(OMARCHY, [str(OMARCHY), *argv])
+        return run_plugin_enable_disable(argv[1], argv)
 
-        was_installed = os.path.lexists(PLUGIN_DIR)
-        result = subprocess.run([str(PLUGIN_REMOVE), *argv[2:]], check=False)
-        if result.returncode != 0:
-            return result.returncode
-        if was_installed and not os.path.lexists(PLUGIN_DIR):
-            try:
-                remove_setup_entry()
-            except (OSError, UnicodeError, ValueError) as error:
-                print(
-                    "omarchy wrapper: plugin was removed, but its Setup entry "
-                    f"could not be cleaned: {error}",
-                    file=sys.stderr,
-                )
-                return 1
-            remove_installed_wrapper()
-        return result.returncode
+    if len(argv) >= 3 and argv[0] == "plugin" \
+            and argv[1] in ("remove", "rm") and argv[2] == PLUGIN_ID:
+        return run_plugin_remove(argv)
 
-    os.execv(OMARCHY, [str(OMARCHY), *sys.argv[1:]])
+    os.execv(OMARCHY, [str(OMARCHY), *argv])
 
 
 if __name__ == "__main__":

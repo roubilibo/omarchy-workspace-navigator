@@ -9,6 +9,7 @@ import "../lib/WindowModel.js" as WindowModel
 BorderSurface {
   id: root
 
+  property var strings: null
   required property int workspaceId
   property string workspaceLabel: ""
   property var workspace: null
@@ -120,6 +121,10 @@ BorderSurface {
     root.dragDiagnostic(eventName, payload)
   }
 
+  function translated(key, fallback) {
+    return root.strings ? root.strings.t(key, fallback) : fallback
+  }
+
   function isSameToplevel(left, right) {
     if (!left || !right) return false
     if (left === right) return true
@@ -201,7 +206,7 @@ BorderSurface {
       ? Style.selectedFillFor(Color.menu.text, Color.accent)
       : (root.validDropTarget || (root.showSelectionFill && root.keyboardSelected)
         ? Style.hoverFillFor(Color.menu.text, Color.accent) : "transparent")
-    Behavior on color { ColorAnimation { duration: 80 } }
+    Behavior on color { ColorAnimation { duration: Style.duration(80) } }
   }
 
   Text {
@@ -252,6 +257,7 @@ BorderSurface {
         WindowPreview {
           required property var modelData
           required property int index
+          strings: root.strings
 
           readonly property var previewToplevel: modelData && modelData.toplevel
             ? modelData.toplevel : modelData
@@ -434,7 +440,7 @@ BorderSurface {
     anchors.bottom: parent.bottom
     anchors.bottomMargin: Style.space(24)
     z: 10
-    text: "Add workspace"
+    text: root.translated("workspace.add", "Add workspace")
     color: Util.alpha(Color.menu.text, root.addWorkspaceEnabled ? 0.72 : 0.40)
     font.family: Style.font.menuFamily
     font.pixelSize: Style.font.bodySmall
@@ -444,7 +450,7 @@ BorderSurface {
     visible: root.validDropTarget && root.dropHovered
     anchors.centerIn: parent
     z: 31
-    text: "Drop here"
+    text: root.translated("workspace.dropHere", "Drop here")
     color: Color.menu.text
     font.family: Style.font.menuFamily
     font.pixelSize: Style.font.body

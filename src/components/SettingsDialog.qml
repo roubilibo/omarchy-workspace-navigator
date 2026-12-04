@@ -6,12 +6,17 @@ import qs.Ui
 Rectangle {
   id: root
 
+  property var strings: null
   property bool opened: false
   property var options: []
   property int selectedIndex: 0
   property string altTabScope: "workspace"
   signal toggleRequested(int index)
   signal dismissRequested()
+
+  function translated(key, fallback) {
+    return root.strings ? root.strings.t(key, fallback) : fallback
+  }
 
   visible: root.opened
   z: 10
@@ -31,7 +36,7 @@ Rectangle {
 
     Text {
       Layout.fillWidth: true
-      text: "Workspace Navigator Settings"
+      text: root.translated("settings.title", "Workspace Navigator Settings")
       color: Color.menu.text
       font.family: Style.font.family
       font.pixelSize: Style.font.title
@@ -41,7 +46,7 @@ Rectangle {
 
     Text {
       Layout.fillWidth: true
-      text: "Enable optional workspace navigation behaviors."
+      text: root.translated("settings.intro", "Enable optional workspace navigation behaviors.")
       color: Util.alpha(Color.menu.text, 0.70)
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
@@ -66,7 +71,8 @@ Rectangle {
 
     Text {
       Layout.fillWidth: true
-      text: "Changes are saved automatically. Press Esc to close."
+      text: root.translated("settings.autosave",
+        "Changes are saved automatically. Press Esc to close.")
       color: Util.alpha(Color.menu.text, 0.52)
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
@@ -84,7 +90,7 @@ Rectangle {
 
       Text {
         anchors.fill: parent
-        text: "Close"
+        text: root.translated("settings.close", "Close")
         color: Color.menu.text
         font.family: Style.font.family
         font.pixelSize: Style.font.bodySmall

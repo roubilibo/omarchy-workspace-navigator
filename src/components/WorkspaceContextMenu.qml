@@ -5,6 +5,7 @@ import qs.Commons as Commons
 Rectangle {
   id: root
 
+  property var strings: null
   property int workspaceId: -1
   property string workspaceName: ""
   property real menuX: 0
@@ -24,6 +25,10 @@ Rectangle {
   signal moveSelectedWindowRequested()
   signal persistenceToggled()
   signal deleteRequested()
+
+  function translated(key, fallback) {
+    return root.strings ? root.strings.t(key, fallback) : fallback
+  }
 
   objectName: "workspaceContextMenu"
   visible: false
@@ -56,7 +61,8 @@ Rectangle {
       objectName: "workspaceContextTitle"
       Layout.fillWidth: true
       text: root.workspaceName === ""
-        ? "WS " + String(root.workspaceId) : root.workspaceName
+        ? root.translated("workspace.label", "WS %1").arg(String(root.workspaceId))
+        : root.workspaceName
       textFormat: Text.PlainText
       color: Commons.Color.menu.text
       font.family: Commons.Style.font.family
@@ -67,7 +73,7 @@ Rectangle {
 
     Text {
       Layout.fillWidth: true
-      text: "Workspace actions"
+      text: root.translated("context.workspaceActions", "Workspace actions")
       color: Commons.Util.alpha(Commons.Color.menu.text, 0.54)
       font.family: Commons.Style.font.family
       font.pixelSize: Commons.Style.font.bodySmall
@@ -118,7 +124,7 @@ Rectangle {
       Text {
         anchors.fill: parent
         anchors.leftMargin: Commons.Style.space(10)
-        text: "Focus workspace"
+        text: root.translated("context.focusWorkspace", "Focus workspace")
         color: Commons.Color.menu.text
         font.family: Commons.Style.font.family
         font.pixelSize: Commons.Style.font.body
@@ -129,7 +135,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.rightMargin: Commons.Style.space(10)
         anchors.verticalCenter: parent.verticalCenter
-        text: "Enter"
+        text: root.translated("context.enter", "Enter")
         color: Commons.Util.alpha(Commons.Color.menu.text, 0.48)
         font.family: Commons.Style.font.menuFamily
         font.pixelSize: Commons.Style.font.bodySmall
@@ -155,7 +161,7 @@ Rectangle {
       Text {
         anchors.fill: parent
         anchors.leftMargin: Commons.Style.space(10)
-        text: "Rename workspace"
+        text: root.translated("context.renameWorkspace", "Rename workspace")
         color: Commons.Color.menu.text
         font.family: Commons.Style.font.family
         font.pixelSize: Commons.Style.font.body
@@ -193,7 +199,7 @@ Rectangle {
       Text {
         anchors.fill: parent
         anchors.leftMargin: Commons.Style.space(10)
-        text: "Move selected window here"
+        text: root.translated("context.moveWindowHere", "Move selected window here")
         color: Commons.Color.menu.text
         font.family: Commons.Style.font.family
         font.pixelSize: Commons.Style.font.body
@@ -231,7 +237,9 @@ Rectangle {
       Text {
         anchors.fill: parent
         anchors.leftMargin: Commons.Style.space(10)
-        text: root.persistent ? "Remove persistence" : "Make persistent"
+        text: root.persistent
+          ? root.translated("context.removePersistence", "Remove persistence")
+          : root.translated("context.makePersistent", "Make persistent")
         color: Commons.Color.menu.text
         font.family: Commons.Style.font.family
         font.pixelSize: Commons.Style.font.body
@@ -259,7 +267,7 @@ Rectangle {
       Text {
         anchors.fill: parent
         anchors.leftMargin: Commons.Style.space(10)
-        text: "Delete empty workspace"
+        text: root.translated("context.deleteEmptyWorkspace", "Delete empty workspace")
         color: root.deletable
           ? Commons.Color.menu.text : Commons.Util.alpha(Commons.Color.menu.text, 0.58)
         font.family: Commons.Style.font.family
@@ -295,7 +303,7 @@ Rectangle {
 
         Text {
           anchors.fill: parent
-          text: "Cancel"
+          text: root.translated("context.cancel", "Cancel")
           color: Commons.Color.menu.text
           font.family: Commons.Style.font.family
           font.pixelSize: Commons.Style.font.body
@@ -323,7 +331,7 @@ Rectangle {
 
         Text {
           anchors.fill: parent
-          text: "Save"
+          text: root.translated("context.save", "Save")
           color: Commons.Color.menu.text
           font.family: Commons.Style.font.family
           font.pixelSize: Commons.Style.font.body

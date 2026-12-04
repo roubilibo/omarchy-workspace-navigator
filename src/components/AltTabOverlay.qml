@@ -6,6 +6,7 @@ import "."
 Rectangle {
   id: root
 
+  property var strings: null
   property bool opened: false
   property string scope: "workspace"
   property real availableWidth: 1
@@ -18,6 +19,10 @@ Rectangle {
   property int selectionVisibilityAttempts: 0
   signal selectionRequested(int index)
   signal commitRequested()
+
+  function translated(key, fallback) {
+    return root.strings ? root.strings.t(key, fallback) : fallback
+  }
 
   readonly property real maxPopupWidth: Math.max(1, root.availableWidth - Style.space(48))
   readonly property real maxPopupHeight: Math.max(1, root.availableHeight - Style.space(48))
@@ -194,7 +199,9 @@ Rectangle {
       }
 
       Text {
-        text: root.scope === "all" ? "All workspaces" : "Current workspace"
+        text: root.scope === "all"
+          ? root.translated("altTab.allWorkspaces", "All workspaces")
+          : root.translated("altTab.currentWorkspace", "Current workspace")
         color: Util.alpha(Color.menu.text, 0.68)
         font.family: Style.font.family
         font.pixelSize: Style.font.bodySmall
@@ -230,6 +237,7 @@ Rectangle {
             y: root.cardY(index)
 
             AltTabPreview {
+              strings: root.strings
               id: previewCard
               anchors.centerIn: parent
               readonly property real aspectRatio:

@@ -1,0 +1,157 @@
+import importlib.machinery
+import importlib.util
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WRAPPER_PATH = ROOT / "bin/omarchy"
+HELPER_PATH = ROOT / "bin/safe-config-file.py"
+LOADER = importlib.machinery.SourceFileLoader("workspace_navigator_omarchy", str(WRAPPER_PATH))
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+wrapper = importlib.util.module_from_spec(SPEC)
+LOADER.exec_module(wrapper)
+
+
+class OmarchyWrapperTests(unittest.TestCase):
+    def test_remove_for_another_plugin_is_forwarded_unchanged(self):
+        with patch.object(wrapper.os, "execv") as execv:
+            wrapper.main(["plugin", "remove", "another.plugin", "--yes"])
+
+        execv.assert_called_once_with(
+            wrapper.OMARCHY,
+            [str(wrapper.OMARCHY), "plugin", "remove", "another.plugin", "--yes"],
+        )
+
+    def test_enable_prepares_loader_before_command_then_reloads(self):
+        manager = Mock()
+        loader_helper = Mock(return_value=subprocess.CompletedProcess([], 0, "changed\n", ""))
+        command = Mock(return_value=subprocess.CompletedProcess([], 0))
+        reload_hyprland = Mock(return_value=True)
+        manager.attach_mock(loader_helper, "loader")
+        manager.attach_mock(command, "command")
+        manager.attach_mock(reload_hyprland, "reload")
+
+        with patch.object(wrapper, "run_loader_helper", loader_helper), \
+                patch.object(wrapper.subprocess, "run", command), \
+                patch.object(wrapper, "reload_hyprland", reload_hyprland):
+            result = wrapper.run_plugin_enable_disable(
+                "enable", ["plugin", "enable", wrapper.PLUGIN_ID]
+            )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            manager.mock_calls,
+            [
+                call.loader(wrapper.SAFE_CONFIG_HELPER, "sync-loader"),
+                call.command([str(wrapper.OMARCHY), "plugin", "enable", wrapper.PLUGIN_ID],
+                             check=False),
+                call.reload(),
+            ],
+        )
+
+    def test_disable_reloads_without_rewriting_loader(self):
+        command = Mock(return_value=subprocess.CompletedProcess([], 0))
+        reload_hyprland = Mock(return_value=True)
+        with patch.object(wrapper, "run_loader_helper") as loader_helper, \
+                patch.object(wrapper.subprocess, "run", command), \
+                patch.object(wrapper, "reload_hyprland", reload_hyprland):
+            result = wrapper.run_plugin_enable_disable(
+                "disable", ["plugin", "disable", wrapper.PLUGIN_ID]
+            )
+
+        self.assertEqual(result, 0)
+        loader_helper.assert_not_called()
+        command.assert_called_once_with(
+            [str(wrapper.OMARCHY), "plugin", "disable", wrapper.PLUGIN_ID],
+            check=False,
+        )
+        reload_hyprland.assert_called_once_with()
+
+    def test_update_reloads_the_installed_lua_bindings(self):
+        command = Mock(return_value=subprocess.CompletedProcess([], 0))
+        reload_hyprland = Mock(return_value=True)
+        with patch.object(wrapper, "run_loader_helper") as loader_helper, \
+                patch.object(wrapper.subprocess, "run", command), \
+                patch.object(wrapper, "reload_hyprland", reload_hyprland):
+            result = wrapper.run_plugin_enable_disable(
+                "update", ["plugin", "update", wrapper.PLUGIN_ID]
+            )
+
+        self.assertEqual(result, 0)
+        loader_helper.assert_not_called()
+        command.assert_called_once_with(
+            [str(wrapper.OMARCHY), "plugin", "update", wrapper.PLUGIN_ID],
+            check=False,
+        )
+        reload_hyprland.assert_called_once_with()
+
+    def test_failed_enable_rolls_back_a_new_loader_without_reloading(self):
+        loader_helper = Mock(side_effect=[
+            subprocess.CompletedProcess([], 0, "changed\n", ""),
+            subprocess.CompletedProcess([], 0, "changed\n", ""),
+        ])
+        command = Mock(return_value=subprocess.CompletedProcess([], 7))
+        with patch.object(wrapper, "run_loader_helper", loader_helper), \
+                patch.object(wrapper.subprocess, "run", command), \
+                patch.object(wrapper, "reload_hyprland") as reload_hyprland:
+            result = wrapper.run_plugin_enable_disable(
+                "enable", ["plugin", "enable", wrapper.PLUGIN_ID]
+            )
+
+        self.assertEqual(result, 7)
+        self.assertEqual(
+            [entry.args[1] for entry in loader_helper.call_args_list],
+            ["sync-loader", "remove-loader"],
+        )
+        reload_hyprland.assert_not_called()
+
+    def test_remove_deletes_loader_after_plugin_directory_is_gone(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_path = Path(temporary)
+            plugin_directory = temporary_path / wrapper.PLUGIN_ID
+            helper_source = plugin_directory / "bin/safe-config-file.py"
+            helper_source.parent.mkdir(parents=True)
+            shutil.copyfile(HELPER_PATH, helper_source)
+
+            bindings = temporary_path / "bindings.lua"
+            original = (
+                "before\n"
+                + "-- BEGIN " + wrapper.PLUGIN_ID + " managed keybindings\n"
+                + "managed block\n"
+                + "-- END " + wrapper.PLUGIN_ID + " managed keybindings\n"
+                + "after\n"
+            )
+            bindings.write_text(original, encoding="utf-8")
+
+            real_run = subprocess.run
+
+            def remove_plugin(command, **kwargs):
+                if command[0] == str(wrapper.PLUGIN_REMOVE):
+                    shutil.rmtree(plugin_directory)
+                    return subprocess.CompletedProcess(command, 0)
+                return real_run(command, **kwargs)
+
+            with patch.object(wrapper, "PLUGIN_DIR", plugin_directory), \
+                    patch.object(wrapper, "SAFE_CONFIG_HELPER", helper_source), \
+                    patch.object(wrapper, "HYPR_BINDINGS_FILE", bindings), \
+                    patch.object(wrapper, "PLUGIN_REMOVE", Path("/fake/omarchy-plugin-remove")), \
+                    patch.object(wrapper, "remove_setup_entry"), \
+                    patch.object(wrapper, "remove_installed_wrapper"), \
+                    patch.object(wrapper, "reload_hyprland", return_value=True), \
+                    patch.object(wrapper.subprocess, "run", side_effect=remove_plugin):
+                result = wrapper.run_plugin_remove(
+                    ["plugin", "remove", wrapper.PLUGIN_ID, "--yes"]
+                )
+
+            self.assertEqual(result, 0)
+            self.assertFalse(plugin_directory.exists())
+            self.assertEqual(bindings.read_text(encoding="utf-8"), "before\nafter\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

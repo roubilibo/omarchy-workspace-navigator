@@ -7,6 +7,7 @@ import "../lib/WindowModel.js" as WindowModel
 Rectangle {
   id: root
 
+  property var strings: null
   required property var toplevel
   property bool selected: false
   property string workspaceLabel: ""
@@ -35,12 +36,16 @@ Rectangle {
     return ""
   }
 
+  function translated(key, fallback) {
+    return root.strings ? root.strings.t(key, fallback) : fallback
+  }
+
   function titleFor(top) {
-    if (!top) return "Window"
+    if (!top) return root.translated("common.window", "Window")
     var title = top.title ? String(top.title) : ""
     var ipc = top.lastIpcObject
     if (!title && ipc && ipc.title) title = String(ipc.title)
-    if (!title) title = root.appIdFor(top) || "Window"
+    if (!title) title = root.appIdFor(top) || root.translated("common.window", "Window")
     title = title.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ")
     return title.length > 256 ? title.slice(0, 255) + "…" : title
   }

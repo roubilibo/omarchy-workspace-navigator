@@ -11,6 +11,7 @@ import "../lib/WindowGeometry.js" as WindowGeometry
 Rectangle {
   id: root
 
+  property var strings: null
   required property var toplevel
   property bool isGroup: false
   property var groupMembers: []
@@ -100,13 +101,17 @@ Rectangle {
     return ""
   }
 
+  function translated(key, fallback) {
+    return root.strings ? root.strings.t(key, fallback) : fallback
+  }
+
   function titleFor(top) {
-    if (!top) return "Window"
+    if (!top) return root.translated("common.window", "Window")
     var title = ""
     if (top.title) title = String(top.title)
     var ipc = top.lastIpcObject
     if (!title && ipc && ipc.title) title = String(ipc.title)
-    if (!title) title = appIdFor(top) || "Window"
+    if (!title) title = appIdFor(top) || root.translated("common.window", "Window")
 
     // Window titles are compositor-provided input. Keep control and bidi
     // characters from affecting layout or making the displayed title
@@ -517,7 +522,7 @@ Rectangle {
     hideSource: root.dragging
 
     Behavior on renderedScale {
-      NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+      NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
     }
   }
 

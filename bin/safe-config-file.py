@@ -176,6 +176,42 @@ def make_loader_backup(dir_fd, name):
     fail("could not create a unique bindings backup")
 
 
+def managed_loader_span(text):
+    marker = re.compile(r"^\s*(?:--\s*)*(-- (?:BEGIN|END) "
+                        + re.escape(PLUGIN_ID)
+                        + r" managed keybindings)\s*$", re.MULTILINE)
+    found = list(marker.finditer(text))
+    if len(found) not in (0, 2):
+        fail("incomplete or duplicate managed keybinding markers")
+    if not found:
+        return None
+    if (not found[0].group(1).startswith(LOADER_BEGIN)
+            or not found[1].group(1).startswith(LOADER_END)):
+        fail("managed keybinding markers are out of order")
+
+    start = text.rfind("\n", 0, found[0].start()) + 1
+    end = text.find("\n", found[1].end())
+    if end < 0:
+        end = len(text)
+    else:
+        end += 1
+    return start, end
+
+
+def verify_unchanged_file(dir_fd, name, info, data, limit):
+    latest_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        dir_fd=dir_fd)
+    try:
+        latest = os.fstat(latest_fd)
+        latest_data = os.read(latest_fd, limit + 1)
+    finally:
+        os.close(latest_fd)
+    if ((latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns)
+            != (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            or latest_data != data):
+        fail("bindings file changed during update; retry after saving edits")
+
+
 def sync_loader(path, limit):
     try:
         dir_fd, name, data, info = read_bytes(path, limit)
@@ -192,23 +228,9 @@ def sync_loader(path, limit):
         except UnicodeDecodeError:
             fail("bindings file is not valid UTF-8")
 
-        # Accept the accidentally double-commented markers used by the first
-        # manual-install instructions, while writing one canonical block.
-        marker = re.compile(r"^\s*(?:--\s*)*(-- (?:BEGIN|END) "
-                            + re.escape(PLUGIN_ID)
-                            + r" managed keybindings)\s*$", re.MULTILINE)
-        found = list(marker.finditer(text))
-        if len(found) not in (0, 2):
-            fail("incomplete or duplicate managed keybinding markers")
-        if len(found) == 2:
-            if not found[0].group(1).startswith(LOADER_BEGIN) or not found[1].group(1).startswith(LOADER_END):
-                fail("managed keybinding markers are out of order")
-            start = text.rfind("\n", 0, found[0].start()) + 1
-            end = text.find("\n", found[1].end())
-            if end < 0:
-                end = len(text)
-            else:
-                end += 1
+        span = managed_loader_span(text)
+        if span:
+            start, end = span
             updated = text[:start] + LOADER_BLOCK + "\n" + text[end:]
         else:
             separator = "" if not text or text.endswith("\n") else "\n"
@@ -220,17 +242,7 @@ def sync_loader(path, limit):
 
         # Refuse to overwrite a file that changed while the block was built.
         if existed:
-            latest_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                                dir_fd=dir_fd)
-            try:
-                latest = os.fstat(latest_fd)
-                latest_data = os.read(latest_fd, limit + 1)
-            finally:
-                os.close(latest_fd)
-            if ((latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns)
-                    != (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-                    or latest_data != data):
-                fail("bindings file changed during update; retry after saving edits")
+            verify_unchanged_file(dir_fd, name, info, data, limit)
 
         # Preserve an exact, recoverable copy before replacing an existing
         # config. The hard link cannot follow a symlink and keeps its mode/data.
@@ -243,9 +255,40 @@ def sync_loader(path, limit):
         os.close(dir_fd)
 
 
+def remove_loader(path, limit):
+    try:
+        dir_fd, name, data, info = read_bytes(path, limit)
+    except FileNotFoundError:
+        print("unchanged")
+        return
+
+    try:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            fail("bindings file is not valid UTF-8")
+
+        span = managed_loader_span(text)
+        if not span:
+            print("unchanged")
+            return
+        start, end = span
+        updated = text[:start] + text[end:]
+        if updated == text:
+            print("unchanged")
+            return
+
+        verify_unchanged_file(dir_fd, name, info, data, limit)
+        make_loader_backup(dir_fd, name)
+        atomic_write(path, limit, updated)
+        print("changed")
+    finally:
+        os.close(dir_fd)
+
+
 def main():
     if len(sys.argv) < 4:
-        fail("usage: safe-config-file.py read|write|sync-loader PATH LIMIT [CONTENT]")
+        fail("usage: safe-config-file.py read|write|sync-loader|remove-loader PATH LIMIT [CONTENT]")
     operation, path, limit_text = sys.argv[1:4]
     try:
         limit = int(limit_text)
@@ -259,6 +302,8 @@ def main():
         atomic_write(path, limit, sys.argv[4])
     elif operation == "sync-loader" and len(sys.argv) == 4:
         sync_loader(path, limit)
+    elif operation == "remove-loader" and len(sys.argv) == 4:
+        remove_loader(path, limit)
     else:
         fail("invalid operation")
 
