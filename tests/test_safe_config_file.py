@@ -4,6 +4,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 HELPER_PATH = Path(__file__).resolve().parents[1] / "bin/safe-config-file.py"
@@ -75,6 +76,58 @@ class SafeConfigFileTests(unittest.TestCase):
         self.assertIn("user binding\n", written)
         self.assertEqual(written.count(safe_config_file.LOADER_BEGIN), 1)
         self.assertEqual(written.count(safe_config_file.LOADER_END), 1)
+
+    def test_sync_loader_preserves_edit_saved_after_snapshot_check(self):
+        original = "user binding\n"
+        intervening_edit = "-- user saved while loader was updating\n"
+        self.bindings.write_text(original, encoding="utf-8")
+        make_backup = safe_config_file.make_loader_backup
+
+        def save_after_snapshot_check(dir_fd, name):
+            make_backup(dir_fd, name)
+            with self.bindings.open("a", encoding="utf-8") as bindings_file:
+                bindings_file.write(intervening_edit)
+
+        with patch.object(safe_config_file, "make_loader_backup",
+                          side_effect=save_after_snapshot_check):
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit):
+                    safe_config_file.sync_loader(self.bindings, 65536)
+
+        self.assertEqual(
+            self.bindings.read_text(encoding="utf-8"),
+            original + intervening_edit,
+        )
+        self.assertNotIn(safe_config_file.LOADER_BEGIN,
+                         self.bindings.read_text(encoding="utf-8"))
+        self.assertIn("changed during update", errors.getvalue())
+
+    def test_remove_loader_preserves_edit_saved_after_snapshot_check(self):
+        original = (
+            "user binding before\n"
+            + safe_config_file.LOADER_BLOCK
+            + "\nuser binding after\n"
+        )
+        intervening_edit = "-- user saved while loader was updating\n"
+        self.bindings.write_text(original, encoding="utf-8")
+        make_backup = safe_config_file.make_loader_backup
+
+        def save_after_snapshot_check(dir_fd, name):
+            make_backup(dir_fd, name)
+            with self.bindings.open("a", encoding="utf-8") as bindings_file:
+                bindings_file.write(intervening_edit)
+
+        with patch.object(safe_config_file, "make_loader_backup",
+                          side_effect=save_after_snapshot_check):
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit):
+                    safe_config_file.remove_loader(self.bindings, 65536)
+
+        self.assertEqual(
+            self.bindings.read_text(encoding="utf-8"),
+            original + intervening_edit,
+        )
+        self.assertIn("changed during update", errors.getvalue())
 
 
 if __name__ == "__main__":

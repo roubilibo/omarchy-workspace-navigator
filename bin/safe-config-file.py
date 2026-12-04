@@ -10,6 +10,7 @@ import time
 
 
 PLUGIN_ID = "roubilibo.workspace-navigator"
+NO_EXPECTED_SNAPSHOT = object()
 LOADER_BEGIN = "-- BEGIN " + PLUGIN_ID + " managed keybindings"
 LOADER_END = "-- END " + PLUGIN_ID + " managed keybindings"
 LOADER_BLOCK = "\n".join((
@@ -75,7 +76,7 @@ def read_file(path, limit):
         os.close(dir_fd)
 
 
-def atomic_write(path, limit, content):
+def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT):
     data = content.encode("utf-8")
     if len(data) > limit:
         fail("configuration data exceeds size limit")
@@ -118,6 +119,9 @@ def atomic_write(path, limit, content):
             fail("configuration path changed during write")
         if current is not None and (current.st_dev, current.st_ino) != (latest.st_dev, latest.st_ino):
             fail("configuration path changed during write")
+        if expected_snapshot is not NO_EXPECTED_SNAPSHOT:
+            expected_info, expected_data = expected_snapshot
+            verify_unchanged_file(dir_fd, name, expected_info, expected_data, limit)
         os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         os.fsync(dir_fd)
     finally:
@@ -199,6 +203,13 @@ def managed_loader_span(text):
 
 
 def verify_unchanged_file(dir_fd, name, info, data, limit):
+    if info is None:
+        try:
+            os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        fail("bindings file appeared during update; retry after saving edits")
+
     latest_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                         dir_fd=dir_fd)
     try:
@@ -249,7 +260,7 @@ def sync_loader(path, limit):
         if existed:
             make_loader_backup(dir_fd, name)
 
-        atomic_write(path, limit, updated)
+        atomic_write(path, limit, updated, expected_snapshot=(info, data))
         print("changed")
     finally:
         os.close(dir_fd)
@@ -280,7 +291,7 @@ def remove_loader(path, limit):
 
         verify_unchanged_file(dir_fd, name, info, data, limit)
         make_loader_backup(dir_fd, name)
-        atomic_write(path, limit, updated)
+        atomic_write(path, limit, updated, expected_snapshot=(info, data))
         print("changed")
     finally:
         os.close(dir_fd)
