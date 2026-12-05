@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Safely read or atomically replace a per-user config file."""
 
+import ctypes
 import errno
 import hashlib
 import json
@@ -15,6 +16,7 @@ import time
 PLUGIN_ID = "roubilibo.workspace-navigator"
 MAX_CONFIG_SIZE = 1024 * 1024
 NO_EXPECTED_SNAPSHOT = object()
+RENAME_EXCHANGE = 2
 LOADER_BEGIN = "-- BEGIN " + PLUGIN_ID + " managed keybindings"
 LOADER_END = "-- END " + PLUGIN_ID + " managed keybindings"
 LOADER_BLOCK = "\n".join((
@@ -212,6 +214,77 @@ def snapshots_match(left, right):
             and left_data == right_data and left_acl == right_acl)
 
 
+def snapshots_match_after_rename(left, right):
+    left_info, left_data, left_acl = left
+    right_info, right_data, right_acl = right
+    if left_info is None or right_info is None:
+        return left_info is None and right_info is None
+
+    # renameat2 updates ctime while exchanging directory entries. Compare the
+    # remaining file metadata and bytes so that this transaction's own rename
+    # does not look like an intervening user edit.
+    left_stat = stat_snapshot(left_info)
+    right_stat = stat_snapshot(right_info)
+    return (left_stat[:8] == right_stat[:8]
+            and left_data == right_data and left_acl == right_acl)
+
+
+def exchange_paths(source_dir_fd, source_name, target_dir_fd, target_name):
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is None:
+        raise OSError(errno.ENOSYS, "atomic exchange is unavailable")
+    renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p,
+                          ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    renameat2.restype = ctypes.c_int
+    result = renameat2(source_dir_fd, os.fsencode(source_name),
+                       target_dir_fd, os.fsencode(target_name), RENAME_EXCHANGE)
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), target_name)
+
+
+def raise_write_conflict(conflict_exit_code):
+    if conflict_exit_code == 4:
+        print("workspace navigator: configuration changed since it was read",
+              file=sys.stderr)
+        raise SystemExit(conflict_exit_code)
+    fail("configuration file changed during update; retry after saving edits")
+
+
+def rollback_conflicting_exchange(stage_fd, temporary, dir_fd, name, limit,
+                                  staged_snapshot, displaced_snapshot):
+    try:
+        current_target = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
+    except (OSError, SystemExit):
+        # A concurrent writer replaced the live path with an unsafe or unreadable
+        # entry. Do not exchange over it.
+        return
+    if not snapshots_match_after_rename(current_target, staged_snapshot):
+        # Another writer has already replaced or edited our staged file. Leave
+        # its newer version at the live path.
+        return
+
+    exchange_paths(stage_fd, temporary, dir_fd, name)
+    try:
+        moved_snapshot = read_snapshot_at(stage_fd, temporary, limit)
+    except (OSError, SystemExit):
+        return
+    if snapshots_match_after_rename(moved_snapshot, staged_snapshot):
+        return
+
+    # If a writer saved while the staged file was briefly live, its save is now
+    # in the staging directory. Put it back when the target still holds either
+    # the displaced version or our staged inode after an intervening rename.
+    try:
+        current_target = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
+    except (OSError, SystemExit):
+        return
+    if (snapshots_match_after_rename(current_target, displaced_snapshot)
+            or snapshots_match_after_rename(current_target, staged_snapshot)):
+        exchange_paths(stage_fd, temporary, dir_fd, name)
+
+
 def read_snapshot_at(dir_fd, name, limit, missing_ok=False):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
@@ -239,11 +312,7 @@ def read_snapshot_at(dir_fd, name, limit, missing_ok=False):
 def verify_unchanged_file(dir_fd, name, expected_snapshot, limit, conflict_exit_code=1):
     latest_snapshot = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
     if not snapshots_match(latest_snapshot, expected_snapshot):
-        if conflict_exit_code == 4:
-            print("workspace navigator: configuration changed since it was read",
-                  file=sys.stderr)
-            raise SystemExit(conflict_exit_code)
-        fail("configuration file changed during update; retry after saving edits")
+        raise_write_conflict(conflict_exit_code)
 
 
 def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT,
@@ -262,6 +331,7 @@ def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT,
         current_snapshot = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
         current, _current_data, current_acl = current_snapshot
         write_staged_file(stage_fd, temporary, data, current, current_acl)
+        staged_snapshot = read_snapshot_at(stage_fd, temporary, limit)
 
         snapshot_to_preserve = (current_snapshot if expected_snapshot is NO_EXPECTED_SNAPSHOT
                                 else expected_snapshot)
@@ -272,10 +342,36 @@ def atomic_write(path, limit, content, expected_snapshot=NO_EXPECTED_SNAPSHOT,
                 os.link(temporary, name, src_dir_fd=stage_fd, dst_dir_fd=dir_fd,
                         follow_symlinks=False)
             except FileExistsError:
-                fail("configuration path appeared during write")
+                raise_write_conflict(conflict_exit_code)
             os.unlink(temporary, dir_fd=stage_fd)
         else:
-            os.replace(temporary, name, src_dir_fd=stage_fd, dst_dir_fd=dir_fd)
+            # Exchange the staged file with the live path, then inspect the
+            # displaced file. This closes the check-then-replace race: if a
+            # save arrived after the revision check, put that save back.
+            exchange_paths(stage_fd, temporary, dir_fd, name)
+            try:
+                displaced_snapshot = read_snapshot_at(stage_fd, temporary, limit)
+            except (OSError, SystemExit):
+                # The path changed to a symlink or another unsupported file
+                # between the revision check and exchange. Restore it if the
+                # live target still contains our staged inode.
+                rollback_conflicting_exchange(
+                    stage_fd, temporary, dir_fd, name, limit,
+                    staged_snapshot, current_snapshot)
+                raise_write_conflict(conflict_exit_code)
+            if not snapshots_match_after_rename(displaced_snapshot,
+                                                snapshot_to_preserve):
+                rollback_conflicting_exchange(
+                    stage_fd, temporary, dir_fd, name, limit,
+                    staged_snapshot, displaced_snapshot)
+                raise_write_conflict(conflict_exit_code)
+
+            try:
+                current_target = read_snapshot_at(dir_fd, name, limit, missing_ok=True)
+            except (OSError, SystemExit):
+                raise_write_conflict(conflict_exit_code)
+            if not snapshots_match_after_rename(current_target, staged_snapshot):
+                raise_write_conflict(conflict_exit_code)
         os.fsync(stage_fd)
         os.fsync(dir_fd)
     finally:
@@ -363,6 +459,7 @@ def sync_loader(path, limit):
         dir_fd, name = split_target(path, create_parent=True)
         data = b""
         info = None
+        access_acl = None
         existed = False
 
     try:

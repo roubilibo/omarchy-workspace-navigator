@@ -30,13 +30,16 @@ class HyprBindingTests(unittest.TestCase):
         lua_script = r'''
 local unbound = {}
 local bound = {}
+local handlers = {}
+local commands = {}
 hl = {
   define_submap = function() end,
   bind = function(key) bound[key] = true end,
   unbind = function(key) unbound[key] = true end,
+  on = function(event, callback) handlers[event] = callback end,
   dsp = { submap = function(name) return name end },
   dispatch = function() end,
-  exec_cmd = function() end
+  exec_cmd = function(command) table.insert(commands, command) end
 }
 o = { bind = function(key) bound[key] = true end }
 local loaded = dofile(os.getenv("WORKSPACE_NAVIGATOR_BINDINGS"))
@@ -46,6 +49,22 @@ assert((unbound["ALT + TAB"] == true) == expected, "unexpected default Alt+Tab s
 assert((unbound["SUPER + TAB"] == true) == expected, "unexpected overview binding state")
 assert((unbound["ALT"] == true) == expected, "unexpected Alt release binding state")
 assert((_G.__workspace_navigator == true) == expected, "unexpected plugin loader state")
+assert((handlers["input.keyboard.key"] ~= nil) == expected,
+  "unexpected raw keyboard release handler state")
+if expected then
+  _G.__workspace_navigator_alt_tab_pending = true
+  handlers["input.keyboard.key"](64, "ALT_L", 1)
+  handlers["input.keyboard.key"](108, "ALT_R", 1)
+  handlers["input.keyboard.key"](64, "ALT_L", 0)
+  assert(_G.__workspace_navigator_alt_tab_pending == true,
+    "releasing one Alt key must wait for the other Alt key")
+  handlers["input.keyboard.key"](108, "ALT_R", 0)
+  assert(_G.__workspace_navigator_alt_tab_pending == false,
+    "releasing both Alt keys must commit the selected window")
+  assert(commands[#commands] ==
+    "omarchy-shell roubilibo.workspace-navigator altTabCommit",
+    "Alt release must dispatch the Alt+Tab commit command")
+end
 '''
         environment = os.environ.copy()
         environment["HOME"] = str(home)

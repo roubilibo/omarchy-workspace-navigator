@@ -32,19 +32,29 @@ https://github.com/user-attachments/assets/0df6a9ee-ff00-40c7-9eb1-ff119a4b6a82
 
 ## Settings
 
-After the plugin is enabled, it registers `Workspace Navigator` in
-`Omarchy Menu → Setup`. Open it to choose:
+Alt+Tab scope is configured in
+`${XDG_CONFIG_HOME:-~/.config}/omarchy/workspace-navigator.json`. Create the file
+with one of these values:
 
-- `Alt+Tab: All Workspaces`: optional; when off, the default is Current Workspace.
+```json
+{ "altTabScope": "workspace" }
+```
+
+This selects the current workspace. New installs use this scope by default.
+Existing installs with a saved scope keep using it while this file omits the
+`altTabScope` key. To include windows from every workspace, use:
+
+```json
+{ "altTabScope": "all" }
+```
+
+Restart `omarchy-shell` after changing the file. The former settings screen is
+read-only and shows the file path and accepted values. Workspace slot
+membership is stored separately in
+`~/.local/state/omarchy/settings/workspace-navigator.json`.
 
 The overview follows `Appearance → Windows → Window Opacity`: backdrop blur is
 enabled only in Glassy mode, and disabled in Opaque or Transparent mode.
-
-The settings page is a centered floating card. It does not show the overview
-scrim behind it.
-
-Each optional behavior is represented by one toggle. Turning a toggle off
-restores its default behavior.
 
 Horizontal two-finger touchpad swipes move through the workspace strip.
 
@@ -56,7 +66,7 @@ Horizontal two-finger touchpad swipes move through the workspace strip.
 - Tiled windows become floating during a drag so other windows can reflow, then return to tiling when released. Drop one on another tiled thumbnail in the same workspace to swap their layout positions. At least half of the dragged window stays visible near workspace edges.
 - Right-click a workspace card to open its action menu.
 
-The setting is saved automatically. It can also be opened directly with:
+The configuration help card can also be opened directly with:
 
 ```bash
 omarchy-shell roubilibo.workspace-navigator settings
@@ -91,8 +101,15 @@ The second command installs a user-level dispatcher wrapper. It forwards
 ordinary Omarchy commands and synchronizes this plugin's Hyprland bindings when
 it is enabled, disabled, updated, or removed. Use `omarchy plugin enable`,
 `disable`, `update`, and `remove` through the wrapper. After a successful
-uninstall, it removes this plugin's Setup menu entry and managed keybinding
-loader, then removes itself so the packaged Omarchy dispatcher is used normally.
+uninstall, it removes a Setup menu entry left by older plugin versions and the
+managed keybinding loader, then removes itself so the packaged Omarchy
+dispatcher is used normally.
+
+## Dependencies
+
+Requires Omarchy Shell 4.5 or newer, Hyprland with `hyprctl`, and Python 3.
+These are included in a standard Omarchy installation; no extra packages are
+needed.
 
 When enabled, the plugin adds its managed loader block to
 `~/.config/hypr/bindings.lua` and reloads Hyprland if the file changes. It

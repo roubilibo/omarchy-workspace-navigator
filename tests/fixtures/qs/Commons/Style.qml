@@ -6,6 +6,7 @@ QtObject {
   readonly property var font: ({
     family: "sans-serif",
     menuFamily: "sans-serif",
+    title: 14,
     body: 14,
     bodySmall: 12
   })

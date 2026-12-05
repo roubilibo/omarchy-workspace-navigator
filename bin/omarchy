@@ -69,6 +69,78 @@ def jsonc_depth_at(text, offset):
     return depth
 
 
+def validate_menu_jsonc(text):
+    without_comments = []
+    index = 0
+    in_string = False
+    escaped = False
+    while index < len(text):
+        char = text[index]
+        following = text[index + 1] if index + 1 < len(text) else ""
+        if in_string:
+            without_comments.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+            without_comments.append(char)
+        elif char == "/" and following == "/":
+            newline = text.find("\n", index + 2)
+            if newline < 0:
+                break
+            without_comments.append("\n")
+            index = newline
+        elif char == "/" and following == "*":
+            end = text.find("*/", index + 2)
+            if end < 0:
+                raise ValueError("menu contains an unterminated block comment")
+            without_comments.extend("\n" for item in text[index:end + 2]
+                                    if item == "\n")
+            index = end + 1
+        else:
+            without_comments.append(char)
+        index += 1
+
+    comment_free = "".join(without_comments)
+    without_trailing_commas = []
+    index = 0
+    in_string = False
+    escaped = False
+    while index < len(comment_free):
+        char = comment_free[index]
+        if in_string:
+            without_trailing_commas.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+            without_trailing_commas.append(char)
+        elif char == ",":
+            lookahead = index + 1
+            while lookahead < len(comment_free) and comment_free[lookahead].isspace():
+                lookahead += 1
+            if lookahead >= len(comment_free) or comment_free[lookahead] not in "]}":
+                without_trailing_commas.append(char)
+        else:
+            without_trailing_commas.append(char)
+        index += 1
+
+    try:
+        parsed = json.loads("".join(without_trailing_commas))
+    except json.JSONDecodeError as error:
+        raise ValueError("menu update would produce invalid JSONC") from error
+    if not isinstance(parsed, dict):
+        raise ValueError("menu update must remain a JSONC object")
+
+
 def remove_previous_comma(text, entry_start):
     prefix = text[:entry_start]
     lines = prefix.splitlines(keepends=True)
@@ -153,6 +225,7 @@ def remove_setup_entry(helper=SAFE_CONFIG_HELPER):
     if updated == text:
         return True
 
+    validate_menu_jsonc(updated)
     write_menu_snapshot(helper, revision, updated)
     print("Removed Workspace Navigator from Omarchy Menu → Setup.")
     return True

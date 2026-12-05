@@ -85,6 +85,15 @@ class SafeConfigFileTests(unittest.TestCase):
         self.assertEqual(written.count(safe_config_file.LOADER_BEGIN), 1)
         self.assertEqual(written.count(safe_config_file.LOADER_END), 1)
 
+    def test_sync_loader_creates_missing_bindings_file(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            safe_config_file.sync_loader(self.bindings, 65536)
+
+        self.assertEqual(output.getvalue().strip(), "changed")
+        self.assertIn(safe_config_file.LOADER_BEGIN,
+                      self.bindings.read_text(encoding="utf-8"))
+        self.assertEqual(stat.S_IMODE(self.bindings.stat().st_mode), 0o600)
+
     def test_sync_loader_preserves_edit_saved_after_snapshot_check(self):
         original = "user binding\n"
         intervening_edit = "-- user saved while loader was updating\n"
@@ -206,11 +215,10 @@ class SafeConfigFileTests(unittest.TestCase):
         before_acl = os.getxattr(self.bindings, safe_config_file.ACCESS_ACL_XATTR)
         before = self.bindings.stat()
         self.bindings.parent.chmod(0o755)
-        original_replace = os.replace
+        original_exchange = safe_config_file.exchange_paths
         staged_metadata = {}
 
-        def verify_private_staging(source, target, **kwargs):
-            staging_fd = kwargs["src_dir_fd"]
+        def verify_private_staging(staging_fd, source, target_fd, target):
             staging_info = os.fstat(staging_fd)
             staging_acl = os.getxattr(staging_fd, safe_config_file.ACCESS_ACL_XATTR)
             staged_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW,
@@ -226,9 +234,9 @@ class SafeConfigFileTests(unittest.TestCase):
                 file_mode=staged_mode,
                 acl=staged_acl,
             )
-            return original_replace(source, target, **kwargs)
+            return original_exchange(staging_fd, source, target_fd, target)
 
-        with patch.object(safe_config_file.os, "replace",
+        with patch.object(safe_config_file, "exchange_paths",
                           side_effect=verify_private_staging):
             safe_config_file.atomic_write(self.bindings, 65536, "updated\n")
 
@@ -326,6 +334,77 @@ class SafeConfigFileTests(unittest.TestCase):
             self.bindings.read_text(encoding="utf-8"),
             original + intervening_edit,
         )
+
+    def test_write_snapshot_preserves_edit_between_check_and_exchange(self):
+        original = "{\n  \"user\": true\n}\n"
+        self.bindings.write_text(original, encoding="utf-8")
+        snapshot = self.read_menu_snapshot()
+        intervening_edit = "// saved at the exchange boundary\n"
+        real_exchange = safe_config_file.exchange_paths
+        saved = False
+        stdin = SimpleNamespace(buffer=io.BytesIO(
+            (json.dumps("replacement\n") + "\n").encode("utf-8")
+        ))
+
+        def save_before_exchange(source_dir_fd, source_name,
+                                 target_dir_fd, target_name):
+            nonlocal saved
+            if not saved:
+                with self.bindings.open("a", encoding="utf-8") as bindings_file:
+                    bindings_file.write(intervening_edit)
+                saved = True
+            return real_exchange(source_dir_fd, source_name,
+                                 target_dir_fd, target_name)
+
+        with patch.object(safe_config_file.sys, "stdin", stdin), \
+                patch.object(safe_config_file, "exchange_paths",
+                             side_effect=save_before_exchange):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    safe_config_file.write_snapshot(
+                        self.bindings, 65536, snapshot["revision"]
+                    )
+
+        self.assertEqual(result.exception.code, 4)
+        self.assertEqual(
+            self.bindings.read_text(encoding="utf-8"),
+            original + intervening_edit,
+        )
+
+    def test_write_snapshot_preserves_symlink_created_at_exchange_boundary(self):
+        original = "{\n  \"user\": true\n}\n"
+        self.bindings.write_text(original, encoding="utf-8")
+        external = Path(self.temporary_directory.name) / "external.json"
+        external.write_text("external data\n", encoding="utf-8")
+        snapshot = self.read_menu_snapshot()
+        real_exchange = safe_config_file.exchange_paths
+        switched = False
+        stdin = SimpleNamespace(buffer=io.BytesIO(
+            (json.dumps("replacement\n") + "\n").encode("utf-8")
+        ))
+
+        def replace_with_symlink(source_dir_fd, source_name,
+                                 target_dir_fd, target_name):
+            nonlocal switched
+            if not switched:
+                self.bindings.unlink()
+                self.bindings.symlink_to(external)
+                switched = True
+            return real_exchange(source_dir_fd, source_name,
+                                 target_dir_fd, target_name)
+
+        with patch.object(safe_config_file.sys, "stdin", stdin), \
+                patch.object(safe_config_file, "exchange_paths",
+                             side_effect=replace_with_symlink):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    safe_config_file.write_snapshot(
+                        self.bindings, 65536, snapshot["revision"]
+                    )
+
+        self.assertEqual(result.exception.code, 4)
+        self.assertTrue(self.bindings.is_symlink())
+        self.assertEqual(external.read_text(encoding="utf-8"), "external data\n")
 
 
 if __name__ == "__main__":

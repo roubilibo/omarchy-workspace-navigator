@@ -2,17 +2,14 @@ import QtQuick
 import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
-import qs.Ui
 
 Rectangle {
   id: root
 
   property var strings: null
   property bool opened: false
-  property var options: []
-  property int selectedIndex: 0
+  property string configPath: ""
   property string altTabScope: "workspace"
-  signal toggleRequested(int index)
   signal dismissRequested()
 
   function translated(key, fallback) {
@@ -47,7 +44,7 @@ Rectangle {
 
     Text {
       Layout.fillWidth: true
-      text: root.translated("settings.intro", "Enable optional workspace navigation behaviors.")
+      text: root.translated("settings.intro", "Alt+Tab scope is configured in this file.")
       color: Util.alpha(Commons.Color.menu.text, 0.70)
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
@@ -55,29 +52,36 @@ Rectangle {
       wrapMode: Text.WordWrap
     }
 
-    Repeater {
-      model: root.options
+    Text {
+      objectName: "altTabConfigPath"
+      Layout.fillWidth: true
+      text: root.configPath
+      color: Commons.Color.menu.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      wrapMode: Text.WrapAnywhere
+    }
 
-      delegate: Toggle {
-        required property var modelData
-        required property int index
-        Layout.fillWidth: true
-        label: modelData.label
-        description: modelData.description
-        hasCursor: root.selectedIndex === index
-        checked: root.altTabScope === "all"
-        onClicked: root.toggleRequested(index)
-      }
+    Text {
+      objectName: "altTabScopeExample"
+      Layout.fillWidth: true
+      text: '{ "altTabScope": "' + root.altTabScope + '" }'
+      color: Commons.Color.menu.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      wrapMode: Text.WordWrap
+      horizontalAlignment: Text.AlignHCenter
     }
 
     Text {
       Layout.fillWidth: true
-      text: root.translated("settings.autosave",
-        "Changes are saved automatically. Press Esc to close.")
-      color: Util.alpha(Commons.Color.menu.text, 0.52)
+      text: root.translated("settings.values",
+        'Use "all" for every workspace or "workspace" for the current workspace. Restart omarchy-shell after editing.')
+      color: Util.alpha(Commons.Color.menu.text, 0.58)
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
       horizontalAlignment: Text.AlignHCenter
+      wrapMode: Text.WordWrap
     }
 
     Rectangle {

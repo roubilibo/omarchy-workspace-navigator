@@ -286,6 +286,33 @@ class OmarchyWrapperTests(unittest.TestCase):
                 os.getxattr(menu_path, "system.posix_acl_access"), before_acl
             )
 
+    def test_menu_jsonc_validator_accepts_comments_and_trailing_commas(self):
+        wrapper.validate_menu_jsonc(
+            '{\n  "url": "https://example.test", // comment\n'
+            '  "enabled": true,\n}\n'
+        )
+
+    def test_remove_setup_entry_rejects_invalid_generated_jsonc(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            menu_path = Path(temporary) / "omarchy-menu.jsonc"
+            original = (
+                "{\n"
+                '  "setup.workspace-navigator": '
+                '{"action":"omarchy-shell roubilibo.workspace-navigator settings"}\n'
+                "}\n"
+            )
+            menu_path.write_text(original, encoding="utf-8")
+
+            with patch.object(wrapper, "MENU_FILE", menu_path), \
+                    patch.object(wrapper, "remove_previous_comma",
+                                 return_value="{\n invalid\n}"), \
+                    patch.object(wrapper, "write_menu_snapshot") as write_snapshot:
+                with self.assertRaisesRegex(ValueError, "invalid JSONC"):
+                    wrapper.remove_setup_entry(HELPER_PATH)
+
+            write_snapshot.assert_not_called()
+            self.assertEqual(menu_path.read_text(encoding="utf-8"), original)
+
 
 if __name__ == "__main__":
     unittest.main()

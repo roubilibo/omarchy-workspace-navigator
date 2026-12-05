@@ -11,6 +11,7 @@ import "components"
 import "lib/WindowModel.js" as WindowModel
 import "lib/WindowGeometry.js" as WindowGeometry
 import "lib/WorkspaceModel.js" as WorkspaceModel
+import "lib/WorkspaceNavigatorConfig.js" as WorkspaceNavigatorConfig
 
 // Omarchy Shell workspace overview.
 //
@@ -83,7 +84,7 @@ Item {
   property Item dragOverlayItem: null
   property bool showKeybindHint: false
   property bool settingsMode: false
-  property int settingsSelection: 0
+  property bool altTabScopeConfigured: false
   property bool altTabOpen: false
   property bool altTabOverlayVisible: false
   property bool altTabCommitPending: false
@@ -143,15 +144,15 @@ Item {
   readonly property int maximumWorkspaceId: 2147483647
   readonly property int cardGap: Style.space(12)
   readonly property real workspaceThumbnailWidth: Style.space(180)
-  readonly property var settingsOptions: [
-    {
-      kind: "altTab",
-      label: pluginStrings.t("settings.altTab.label"),
-      description: pluginStrings.t("settings.altTab.description")
-    }
-  ]
-  readonly property string settingsPath:
+  readonly property string workspaceStatePath:
     Quickshell.env("HOME") + "/.local/state/omarchy/settings/workspace-navigator.json"
+  readonly property string userConfigDirectory: {
+    var xdgConfigHome = String(Quickshell.env("XDG_CONFIG_HOME") || "")
+    return xdgConfigHome.charAt(0) === "/"
+      ? xdgConfigHome : Quickshell.env("HOME") + "/.config"
+  }
+  readonly property string altTabConfigPath:
+    root.userConfigDirectory + "/omarchy/workspace-navigator.json"
   readonly property string currentWallpaperLink:
     Quickshell.env("HOME") + "/.local/state/omarchy/current/background"
   property string destinationPreviewWallpaperPath: ""
@@ -171,20 +172,14 @@ Item {
     + "/.config/omarchy/plugins/roubilibo.workspace-navigator/bin/bounded-hyprctl-clients.py"
   readonly property string hyprBindingsPath:
     Quickshell.env("HOME") + "/.config/hypr/bindings.lua"
-  property string settingsWriteText: ""
-  property string settingsWriteRevision: "missing"
-  property var settingsBaseValues: ({})
-  property var settingsPendingChanges: ({})
-  property var settingsWriteChanges: ({})
-  property var settingsPendingWorkspaceChanges: []
-  property int settingsWriteWorkspaceChangeCount: 0
-  property bool settingsBaseValid: false
-  property bool settingsWriteDirty: false
-  property bool settingsReadPending: false
-  property string launcherMenuWriteText: ""
-  property string launcherMenuWriteRevision: "missing"
-  property bool launcherMenuWriteDirty: false
-  property bool launcherMenuReadPending: false
+  property string workspaceStateWriteText: ""
+  property string workspaceStateWriteRevision: "missing"
+  property var workspaceStateBaseValues: ({})
+  property var pendingWorkspaceStateChanges: []
+  property int workspaceStateWriteChangeCount: 0
+  property bool workspaceStateBaseValid: false
+  property bool workspaceStateWriteDirty: false
+  property bool workspaceStateReadPending: false
   property bool windowOpacityModeKnown: false
   property bool glassyWindowMode: false
   property bool windowOpacityProbePending: false
@@ -202,15 +197,7 @@ Item {
     + 'blur = true, ignore_alpha = 0.3 }); '
     + 'workspaceNavigatorAltTabGlassyRule:set_enabled('
     + (root.glassyWindowMode ? "true" : "false") + ')'
-  readonly property string launcherMenuDirectory:
-    Quickshell.env("HOME") + "/.config/omarchy/extensions"
-  readonly property string launcherMenuPath:
-    root.launcherMenuDirectory + "/omarchy-menu.jsonc"
-  readonly property string launcherMenuEntryText:
-    '  "setup.workspace-navigator": {"icon":"󰒓","label":"Workspace Navigator",'
-    + '"description":' + JSON.stringify(pluginStrings.t("menu.settingsDescription")) + ','
-    + '"action":"omarchy-shell roubilibo.workspace-navigator settings"}'
-  function copySettingsObject(source) {
+  function copyJsonObject(source) {
     var copy = {}
     if (!source || typeof source !== "object" || Array.isArray(source)) return copy
     var keys = Object.keys(source)
@@ -221,47 +208,44 @@ Item {
     return copy
   }
 
-  function parseSettingsObject(raw) {
+  function parseJsonObject(raw) {
     var settings = null
     try {
       settings = JSON.parse(String(raw || "{}"))
     } catch (e) { return null }
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null
-    return root.copySettingsObject(settings)
+    return root.copyJsonObject(settings)
   }
 
-  function mergeSettings(base, changes, workspaceChanges) {
-    var merged = root.copySettingsObject(base)
-    var keys = Object.keys(changes || {})
-    for (var i = 0; i < keys.length; i++) {
-      var value = changes[keys[i]]
-      merged[keys[i]] = Array.isArray(value) ? value.slice(0) : value
-    }
+  function mergeWorkspaceState(base, workspaceChanges) {
+    var merged = root.copyJsonObject(base)
     if (workspaceChanges.length > 0)
       merged.workspaceIds = WorkspaceModel.workspaceIdsAfterChanges(merged.workspaceIds, workspaceChanges)
     return merged
   }
 
-  function loadSettings(settings) {
-    if (settings.altTabScope === "all" || settings.altTabScope === "workspace")
-      root.altTabScope = settings.altTabScope
-    var workspaceIds = WorkspaceModel.workspaceIdsAfterChanges(settings.workspaceIds, [])
+  function loadWorkspaceState(state) {
+    // Keep the legacy preference only while the config omits altTabScope.
+    if (!root.altTabScopeConfigured
+        && (state.altTabScope === "all" || state.altTabScope === "workspace"))
+      root.altTabScope = state.altTabScope
+    var workspaceIds = WorkspaceModel.workspaceIdsAfterChanges(state.workspaceIds, [])
     if (JSON.stringify(workspaceIds) !== JSON.stringify(root.createdWorkspaceIds)) {
       root.createdWorkspaceIds = workspaceIds
       root.workspaceRevision += 1
     }
   }
 
-  function saveSettings(changes) {
-    var pending = root.copySettingsObject(root.settingsPendingChanges)
-    var keys = Object.keys(changes || {})
-    for (var i = 0; i < keys.length; i++) {
-      var value = changes[keys[i]]
-      pending[keys[i]] = Array.isArray(value) ? value.slice(0) : value
+  function loadAltTabConfig(raw) {
+    var result = WorkspaceNavigatorConfig.parseAltTabScope(raw)
+    if (!result.ok) return false
+    if (result.hasScope) {
+      root.altTabScopeConfigured = true
+      root.altTabScope = result.scope
+      if (!result.validScope)
+        console.warn("workspace overview: altTabScope must be 'all' or 'workspace'")
     }
-    root.settingsPendingChanges = pending
-    root.settingsWriteDirty = true
-    if (!settingsWriteProcess.running) root.startSettingsWrite()
+    return true
   }
 
   function queueWorkspaceMembership(workspaceId, present) {
@@ -270,29 +254,17 @@ Item {
     var change = { id: id, present: present }
     root.createdWorkspaceIds = WorkspaceModel.workspaceIdsAfterChanges(
       root.createdWorkspaceIds, [change])
-    root.settingsPendingWorkspaceChanges = root.settingsPendingWorkspaceChanges.concat([change])
-    root.settingsWriteDirty = true
-    root.startSettingsWrite()
+    root.pendingWorkspaceStateChanges = root.pendingWorkspaceStateChanges.concat([change])
+    root.workspaceStateWriteDirty = true
+    root.startWorkspaceStateWrite()
   }
 
-  function acknowledgeSettingsWrite() {
-    var pending = root.copySettingsObject(root.settingsPendingChanges)
-    var written = root.settingsWriteChanges
-    var keys = Object.keys(written || {})
-    for (var i = 0; i < keys.length; i++) {
-      var key = keys[i]
-      if (Object.prototype.hasOwnProperty.call(pending, key)
-          && JSON.stringify(pending[key]) === JSON.stringify(written[key]))
-        delete pending[key]
-    }
-    root.settingsPendingChanges = pending
-    root.settingsWriteChanges = ({})
+  function acknowledgeWorkspaceStateWrite() {
     // Only acknowledge the changes included when this write started.
-    root.settingsPendingWorkspaceChanges = root.settingsPendingWorkspaceChanges.slice(
-      root.settingsWriteWorkspaceChangeCount)
-    root.settingsWriteWorkspaceChangeCount = 0
-    root.settingsWriteDirty = Object.keys(pending).length > 0
-      || root.settingsPendingWorkspaceChanges.length > 0
+    root.pendingWorkspaceStateChanges = root.pendingWorkspaceStateChanges.slice(
+      root.workspaceStateWriteChangeCount)
+    root.workspaceStateWriteChangeCount = 0
+    root.workspaceStateWriteDirty = root.pendingWorkspaceStateChanges.length > 0
   }
 
   function refreshDestinationPreviewWallpaper() {
@@ -300,144 +272,20 @@ Item {
       destinationPreviewWallpaperProcess.running = true
   }
 
-  function startSettingsWrite() {
-    if (!root.settingsWriteDirty || settingsWriteProcess.running) return
-    if (!root.settingsBaseValid || root.settingsReadPending || settingsReadProcess.running) return
-    root.settingsWriteChanges = root.copySettingsObject(root.settingsPendingChanges)
-    var workspaceChanges = root.settingsPendingWorkspaceChanges
-    root.settingsWriteWorkspaceChangeCount = workspaceChanges.length
-    root.settingsWriteText = JSON.stringify(
-      root.mergeSettings(root.settingsBaseValues, root.settingsWriteChanges, workspaceChanges), null, 2) + "\n"
-    root.settingsWriteDirty = false
-    settingsWriteProcess.running = true
-  }
-
-  function setAltTabScope(value) {
-    root.altTabScope = String(value) === "all" ? "all" : "workspace"
-    root.settingsSelection = 0
-    root.saveSettings({ altTabScope: root.altTabScope })
-    return "ok"
+  function startWorkspaceStateWrite() {
+    if (!root.workspaceStateWriteDirty || workspaceStateWriteProcess.running) return
+    if (!root.workspaceStateBaseValid || root.workspaceStateReadPending
+        || workspaceStateReadProcess.running) return
+    var workspaceChanges = root.pendingWorkspaceStateChanges
+    root.workspaceStateWriteChangeCount = workspaceChanges.length
+    root.workspaceStateWriteText = JSON.stringify(
+      root.mergeWorkspaceState(root.workspaceStateBaseValues, workspaceChanges), null, 2) + "\n"
+    root.workspaceStateWriteDirty = false
+    workspaceStateWriteProcess.running = true
   }
 
   function openSettings() {
     root.open('{"mode":"settings"}')
-  }
-
-  function selectSettings(delta) {
-    var count = root.settingsOptions.length
-    if (count <= 0) return
-    root.settingsSelection = (root.settingsSelection + delta + count) % count
-  }
-
-  function toggleSettingsOption(index) {
-    var option = root.settingsOptions[index]
-    if (!option) return
-    root.settingsSelection = index
-    if (option.kind === "altTab")
-      root.setAltTabScope(root.altTabScope === "all"
-        ? "workspace" : "all")
-  }
-
-  function activateSettingsSelection() {
-    root.toggleSettingsOption(root.settingsSelection)
-  }
-
-  function stripLauncherMenuComments(raw) {
-    return String(raw || "")
-      .replace(/^\s*\/\/[^\n]*(\n|$)/gm, "")
-      .replace(/,(\s*[}\]])/g, "$1")
-  }
-
-  function refreshLauncherMenuForLanguage() {
-    if (launcherMenuReadProcess.running || launcherMenuWriteProcess.running) {
-      root.launcherMenuReadPending = true
-      return
-    }
-    launcherMenuReadProcess.running = true
-  }
-
-  function updateManagedLauncherMenuDescription(current) {
-    var pattern = /("setup\.workspace-navigator"\s*:\s*\{[^}]*?"description"\s*:\s*)("(?:\\.|[^"\\])*")/
-    var match = pattern.exec(current)
-    if (!match) return current
-
-    var existing = ""
-    try { existing = JSON.parse(match[2]) } catch (e) { return current }
-    var managedDescriptions = [
-      "Configure Alt+Tab scope",
-      "Atur cakupan Alt+Tab",
-      "Configure swipe behavior, Alt+Tab scope, and blur",
-      "Configure swipe behavior and background blur",
-      "Configure Alt+Tab scope and overview blur",
-      "Configure Alt+Tab scope and background blur"
-    ]
-    if (managedDescriptions.indexOf(existing) < 0) return current
-
-    return current.slice(0, match.index) + match[1]
-      + JSON.stringify(pluginStrings.t("menu.settingsDescription"))
-      + current.slice(match.index + match[0].length)
-  }
-
-  function ensureLauncherMenuEntry(raw, revision) {
-    var current = String(raw || "")
-    if (/^\s*"setup\.workspace-navigator"\s*:/m.test(current)) {
-      // Update only the description previously generated by this plugin,
-      // preserving other entries and user edits in the menu extension.
-      var updated = root.updateManagedLauncherMenuDescription(current)
-      if (updated !== current) root.writeLauncherMenu(updated, revision)
-      return
-    }
-
-    if (current.trim() === "") {
-      root.writeLauncherMenu("{\n" + root.launcherMenuEntryText + "\n}\n", revision)
-      return
-    }
-
-    var parsed = null
-    try { parsed = JSON.parse(root.stripLauncherMenuComments(current)) } catch (e) {
-      console.warn("workspace overview: could not parse omarchy menu extension", e)
-      return
-    }
-    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object"
-        || parsed.items !== undefined) {
-      console.warn("workspace overview: unsupported omarchy menu extension format")
-      return
-    }
-
-    var closingBrace = current.lastIndexOf("}")
-    if (closingBrace < 0) {
-      console.warn("workspace overview: omarchy menu extension has no closing brace")
-      return
-    }
-
-    var lines = current.split("\n")
-    var closingLine = current.slice(0, closingBrace).split("\n").length - 1
-    var priorLine = closingLine - 1
-    while (priorLine >= 0
-           && (lines[priorLine].trim() === ""
-               || lines[priorLine].trim().indexOf("//") === 0))
-      priorLine -= 1
-
-    if (Object.keys(parsed).length > 0 && priorLine >= 0
-        && lines[priorLine].trim() !== "{"
-        && !lines[priorLine].trim().endsWith(","))
-      lines[priorLine] += ","
-
-    lines.splice(closingLine, 0, root.launcherMenuEntryText)
-    root.writeLauncherMenu(lines.join("\n"), revision)
-  }
-
-  function writeLauncherMenu(contents, revision) {
-    root.launcherMenuWriteText = String(contents)
-    root.launcherMenuWriteRevision = String(revision || "missing")
-    root.launcherMenuWriteDirty = true
-    if (!launcherMenuWriteProcess.running) root.startLauncherMenuWrite()
-  }
-
-  function startLauncherMenuWrite() {
-    if (!root.launcherMenuWriteDirty || launcherMenuWriteProcess.running) return
-    root.launcherMenuWriteDirty = false
-    launcherMenuWriteProcess.running = true
   }
 
   function refreshWindowOpacityMode() {
@@ -460,16 +308,11 @@ Item {
   }
 
   Component.onCompleted: {
-    settingsReadProcess.running = true
-    launcherMenuReadProcess.running = true
+    workspaceStateReadProcess.running = true
+    altTabConfigReadProcess.running = true
     bindingSyncProcess.running = true
     root.rememberAltTabFocus(Hyprland.activeToplevel)
     root.refreshWindowOpacityMode()
-  }
-
-  Connections {
-    target: pluginStrings
-    function onLanguageChanged() { root.refreshLauncherMenuForLanguage() }
   }
 
   function workspaceById(id, revision) {
@@ -2312,8 +2155,6 @@ Item {
     root.closeWorkspaceContext()
     root.altTabCancel()
     root.settingsMode = payload.mode === "settings"
-    if (root.settingsMode)
-      root.settingsSelection = 0
     try {
       Hyprland.refreshMonitors()
       Hyprland.refreshWorkspaces()
@@ -2576,122 +2417,90 @@ Item {
   }
 
   Process {
-    id: settingsReadProcess
+    id: workspaceStateReadProcess
     command: ["python3", root.safeConfigFileHelper, "read-snapshot",
-      root.settingsPath, "16384"]
-    stdout: StdioCollector { id: settingsReadOutput; waitForEnd: true }
+      root.workspaceStatePath, "16384"]
+    stdout: StdioCollector { id: workspaceStateReadOutput; waitForEnd: true }
     onExited: function(exitCode) {
-      if (root.settingsReadPending) {
-        root.settingsReadPending = false
-        settingsReadProcess.running = true
+      if (root.workspaceStateReadPending) {
+        root.workspaceStateReadPending = false
+        workspaceStateReadProcess.running = true
         return
       }
       var values = null
       var revision = "missing"
       if (exitCode === 0) {
         var snapshot = null
-        try { snapshot = JSON.parse(settingsReadOutput.text) } catch (e) {
-          console.warn("workspace overview: could not parse settings snapshot", e)
+        try { snapshot = JSON.parse(workspaceStateReadOutput.text) } catch (e) {
+          console.warn("workspace overview: could not parse workspace state snapshot", e)
         }
         if (snapshot && typeof snapshot.content === "string"
             && typeof snapshot.revision === "string") {
-          values = root.parseSettingsObject(snapshot.content)
+          values = root.parseJsonObject(snapshot.content)
           revision = snapshot.revision
           if (!values)
-            console.warn("workspace overview: settings file is not a JSON object")
+            console.warn("workspace overview: workspace state is not a JSON object")
         } else if (snapshot !== null)
-          console.warn("workspace overview: invalid settings snapshot")
+          console.warn("workspace overview: invalid workspace state snapshot")
       } else if (exitCode === 3) {
         values = ({})
       } else
-        console.warn("workspace overview: could not read settings safely", exitCode)
+        console.warn("workspace overview: could not read workspace state safely", exitCode)
       if (values === null) return
-      root.settingsBaseValues = values
-      root.settingsBaseValid = true
-      root.settingsWriteRevision = revision
-      root.loadSettings(root.mergeSettings(values, root.settingsPendingChanges,
-        root.settingsPendingWorkspaceChanges))
-      root.settingsWriteDirty = Object.keys(root.settingsPendingChanges).length > 0
-        || root.settingsPendingWorkspaceChanges.length > 0
-      if (root.settingsWriteDirty) root.startSettingsWrite()
+      root.workspaceStateBaseValues = values
+      root.workspaceStateBaseValid = true
+      root.workspaceStateWriteRevision = revision
+      root.loadWorkspaceState(root.mergeWorkspaceState(values,
+        root.pendingWorkspaceStateChanges))
+      root.workspaceStateWriteDirty = root.pendingWorkspaceStateChanges.length > 0
+      if (root.workspaceStateWriteDirty) root.startWorkspaceStateWrite()
     }
   }
 
   Process {
-    id: settingsWriteProcess
+    id: workspaceStateWriteProcess
     command: ["python3", root.safeConfigFileHelper, "write-snapshot",
-      root.settingsPath, "16384", root.settingsWriteRevision]
+      root.workspaceStatePath, "16384", root.workspaceStateWriteRevision]
     stdinEnabled: true
     onStarted: {
-      write(JSON.stringify(root.settingsWriteText) + "\n")
+      write(JSON.stringify(root.workspaceStateWriteText) + "\n")
     }
     onExited: function(exitCode) {
-      if (exitCode === 0) root.acknowledgeSettingsWrite()
+      if (exitCode === 0) root.acknowledgeWorkspaceStateWrite()
       if (exitCode === 4 || exitCode === 0) {
-        // Refresh the revision after success, or reload the user's latest
-        // settings after a conflict before another write is considered.
-        root.settingsReadPending = true
-        if (!settingsReadProcess.running) {
-          root.settingsReadPending = false
-          settingsReadProcess.running = true
+        root.workspaceStateReadPending = true
+        if (!workspaceStateReadProcess.running) {
+          root.workspaceStateReadPending = false
+          workspaceStateReadProcess.running = true
         }
       } else
-        console.warn("workspace overview: could not save settings safely", exitCode)
-      if (root.settingsWriteDirty) root.startSettingsWrite()
+        console.warn("workspace overview: could not save workspace state safely", exitCode)
+      if (root.workspaceStateWriteDirty) root.startWorkspaceStateWrite()
     }
   }
 
   Process {
-    id: launcherMenuReadProcess
+    id: altTabConfigReadProcess
     command: ["python3", root.safeConfigFileHelper, "read-snapshot",
-      root.launcherMenuPath, "1048576"]
-    stdout: StdioCollector { id: launcherMenuReadOutput; waitForEnd: true }
+      root.altTabConfigPath, "16384"]
+    stdout: StdioCollector { id: altTabConfigReadOutput; waitForEnd: true }
     onExited: function(exitCode) {
-      if (root.launcherMenuReadPending) {
-        root.launcherMenuReadPending = false
-        launcherMenuReadProcess.running = true
+      if (exitCode === 3) return
+      if (exitCode !== 0) {
+        console.warn("workspace overview: could not read Alt+Tab config safely", exitCode)
         return
       }
-      if (exitCode === 0) {
-        var snapshot = null
-        try { snapshot = JSON.parse(launcherMenuReadOutput.text) } catch (e) {
-          console.warn("workspace overview: could not parse menu snapshot", e)
-          return
-        }
-        if (snapshot && typeof snapshot.content === "string"
-            && typeof snapshot.revision === "string")
-          root.ensureLauncherMenuEntry(snapshot.content, snapshot.revision)
-        else
-          console.warn("workspace overview: invalid menu snapshot")
-      } else if (exitCode === 3)
-        root.writeLauncherMenu("{\n" + root.launcherMenuEntryText + "\n}\n", "missing")
-      else
-        console.warn("workspace overview: could not read omarchy menu extension safely", exitCode)
-    }
-  }
-
-  Process {
-    id: launcherMenuWriteProcess
-    command: ["python3", root.safeConfigFileHelper, "write-snapshot",
-      root.launcherMenuPath, "1048576", root.launcherMenuWriteRevision]
-    stdinEnabled: true
-    onStarted: {
-      write(JSON.stringify(root.launcherMenuWriteText) + "\n")
-    }
-    onExited: function(exitCode) {
-      if (exitCode === 4) {
-        // Re-read and merge over the user's latest menu rather than retrying
-        // text built from a stale snapshot.
-        root.launcherMenuWriteDirty = false
-        root.launcherMenuReadPending = true
-      } else if (exitCode !== 0) {
-        console.warn("workspace overview: could not update omarchy menu extension safely", exitCode)
+      var snapshot = null
+      try { snapshot = JSON.parse(altTabConfigReadOutput.text) } catch (e) {
+        console.warn("workspace overview: could not parse Alt+Tab config snapshot", e)
+        return
       }
-      if (root.launcherMenuWriteDirty) root.startLauncherMenuWrite()
-      else if (root.launcherMenuReadPending) {
-        root.launcherMenuReadPending = false
-        launcherMenuReadProcess.running = true
+      if (!snapshot || typeof snapshot.content !== "string") {
+        console.warn("workspace overview: invalid Alt+Tab config snapshot")
+        return
       }
+      if (!root.loadAltTabConfig(snapshot.content))
+        console.warn("workspace overview: Alt+Tab config must be a JSON object")
     }
   }
 
@@ -2834,9 +2643,6 @@ Item {
     function close(): string { root.close(); return "ok" }
     function toggle(): string { root.toggle(); return "ok" }
     function settings(): string { root.openSettings(); return "ok" }
-    function setAltTabScope(scope: string): string {
-      return root.setAltTabScope(scope)
-    }
     function altTabNext(): string { root.altTabStep(false); return "ok" }
     function altTabPrevious(): string { root.altTabStep(true); return "ok" }
     function altTabCommit(): string { root.altTabCommit(); return "ok" }
@@ -2981,17 +2787,7 @@ Item {
                 event.accepted = true
               }
             } else if (root.settingsMode) {
-              if (event.key === Qt.Key_Up || event.key === Qt.Key_K) {
-                root.selectSettings(-1)
-                event.accepted = true
-              } else if (event.key === Qt.Key_Down || event.key === Qt.Key_J) {
-                root.selectSettings(1)
-                event.accepted = true
-              } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
-                         || event.key === Qt.Key_Space) {
-                root.activateSettingsSelection()
-                event.accepted = true
-              }
+              event.accepted = true
             } else if (event.text === "?" || event.key === Qt.Key_Question
                        || event.key === Qt.Key_Slash) {
               root.toggleKeybindHint()
@@ -3558,10 +3354,8 @@ Item {
           SettingsDialog {
             strings: pluginStrings
             opened: root.settingsMode
-            options: root.settingsOptions
-            selectedIndex: root.settingsSelection
+            configPath: root.altTabConfigPath
             altTabScope: root.altTabScope
-            onToggleRequested: function(index) { root.toggleSettingsOption(index) }
             onDismissRequested: root.dismiss()
           }
 
